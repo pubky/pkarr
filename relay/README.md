@@ -48,3 +48,12 @@ Configure logging with a tracing filter:
 ```bash
 pkarr-relay --tracing-env-filter pkarr_relay=debug,tower_http=debug
 ```
+
+## Batch and Capability Endpoints
+
+In addition to single-key `GET /:key` and `PUT /:key`, the relay exposes:
+
+- `GET /healthz`: returns JSON capability metadata (`batchGet`, `batchPut`, `maxBatchKeys`).
+- `POST /batch` and `GET /batch?keys=<z32>,<z32>` (optional `policy=CacheFirst|NetworkOnly|CacheOnly`): resolves up to `http.max_batch_keys` (default `64`) keys in one request, returning standard base64 relay payloads in `{"packets": {"<z32>": "<base64>" | null}}`.
+- `PUT /batch`: verifies and publishes up to `http.max_batch_keys` base64-encoded signed packets (`{"packets": {"<z32>": "<base64>"}}`), returning per-key status entries in `{"results": ...}`.
+

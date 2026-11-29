@@ -107,6 +107,38 @@ impl DhtService {
         Ok(packet)
     }
 
+    /// Read a cached packet without modifying cache recency order.
+    pub(crate) fn peek_cached(&self, public_key: &PublicKey) -> Option<SignedPacket> {
+        self.cache.get_read_only(&CacheKey::from(public_key))
+    }
+
+    /// Resolve from the local cache when `policy` can be satisfied without DHT I/O.
+    ///
+    /// Returns `None` when the caller must query the DHT (`NetworkOnly`, a `CacheFirst`
+    /// miss, or an expired `CacheFirst` entry).
+    pub(crate) fn resolve_local_if_fresh(
+        &self,
+        public_key: &PublicKey,
+        policy: ResolvePolicy,
+    ) -> Option<Result<SignedPacket, StatusCode>> {
+        match policy {
+            ResolvePolicy::NetworkOnly => None,
+            ResolvePolicy::CacheOnly => {
+                let key = CacheKey::from(public_key);
+                Some(self.cache.get(&key).ok_or(StatusCode::NOT_FOUND))
+            }
+            ResolvePolicy::CacheFirst => {
+                let key = CacheKey::from(public_key);
+                let cached = self.cache.get_read_only(&key)?;
+                if cached.is_expired(self.minimum_ttl, self.maximum_ttl) {
+                    None
+                } else {
+                    self.cache.get(&key).map(Ok)
+                }
+            }
+        }
+    }
+
     /// Return cache size and capacity.
     pub(crate) fn cache_stats(&self) -> CacheStats {
         CacheStats {

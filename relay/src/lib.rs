@@ -7,6 +7,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+mod batch;
 mod config;
 mod dht_service;
 mod error;
@@ -51,6 +52,9 @@ pub use quota_config::{RequestCountQuota, TimeUnit};
 pub use rate_limiting::RateLimiterConfig;
 
 const HTTP_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const SINGLE_PACKET_BODY_LIMIT: usize = 1104;
+const BATCH_PER_KEY_BODY_BYTES: usize = 2048;
+const BATCH_BODY_OVERHEAD_BYTES: usize = 4096;
 
 /// A builder for Pkarr [Relay]
 pub struct RelayBuilder {
@@ -71,6 +75,15 @@ impl RelayBuilder {
     /// Set the port for the HTTP endpoint.
     pub fn http_port(&mut self, port: u16) -> &mut Self {
         self.config.http.port = port;
+
+        self
+    }
+
+    /// Set the maximum number of public keys accepted in a single `/batch` request.
+    ///
+    /// Defaults to `64`. Must be between `1` and `1024`.
+    pub fn max_batch_keys(&mut self, max_batch_keys: usize) -> &mut Self {
+        self.config.http.max_batch_keys = max_batch_keys;
 
         self
     }
@@ -176,7 +189,9 @@ impl RelayBuilder {
     async unsafe fn run_with_http_bind(mut self, http_bind_ip: Ipv4Addr) -> anyhow::Result<Relay> {
         let config = self.config;
         tracing::debug!(?config, "Pkarr server config");
+        config::validate_http(&config.http)?;
         let http_limits = http_server::Limits::from(&config.http);
+        let max_batch_keys = config.http.max_batch_keys;
         let identity = ClientIdentity::from_config(config.http.client_identity)?;
 
         let cache_path = config
@@ -214,7 +229,10 @@ impl RelayBuilder {
             self.report_policy,
             rate_limiters.user_dht,
         );
-        let state = AppState { dht };
+        let state = AppState {
+            dht,
+            max_batch_keys,
+        };
         let app = create_app(state, rate_limiters.http);
         let http_server = HttpServer::spawn(listener, app, http_limits, identity)?;
 
@@ -351,15 +369,29 @@ async fn build_rate_limiters(
     })
 }
 
+pub(crate) fn batch_body_limit(max_batch_keys: usize) -> usize {
+    max_batch_keys
+        .saturating_mul(BATCH_PER_KEY_BODY_BYTES)
+        .saturating_add(BATCH_BODY_OVERHEAD_BYTES)
+}
+
 fn create_app(state: AppState, rate_limiter: Option<rate_limiting::IpRateLimiter>) -> Router {
+    let batch_limit = batch_body_limit(state.max_batch_keys);
+    let batch_routes = axum::routing::get(crate::batch::batch_get)
+        .post(crate::batch::batch_post)
+        .put(crate::batch::batch_put)
+        .layer(DefaultBodyLimit::max(batch_limit));
+
     let mut router = Router::new()
+        .route("/healthz", axum::routing::get(crate::batch::healthz))
+        .route("/batch", batch_routes)
         .route(
             "/{key}",
             axum::routing::get(crate::handlers::get).put(crate::handlers::put),
         )
         .route("/", axum::routing::get(crate::handlers::index))
         .with_state(state)
-        .layer(DefaultBodyLimit::max(1104))
+        .layer(DefaultBodyLimit::max(SINGLE_PACKET_BODY_LIMIT))
         .layer(RequestBodyDeadlineLayer::new(HTTP_REQUEST_BODY_TIMEOUT))
         .layer(cors_layer())
         .layer(TraceLayer::new_for_http());
@@ -402,6 +434,7 @@ fn to_socket_address_v4<T: ToSocketAddrs>(bootstrap: &[T]) -> Vec<SocketAddrV4> 
 #[derive(Debug, Clone)]
 pub(crate) struct AppState {
     pub(crate) dht: DhtService,
+    pub(crate) max_batch_keys: usize,
 }
 
 #[cfg(test)]

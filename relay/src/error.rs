@@ -43,6 +43,11 @@ impl Error {
         }
     }
 
+    /// Return the HTTP status code associated with this error.
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
     pub(crate) fn invalid_signed_packet(seq: i64) -> Error {
         let mut error = Self::new(
             StatusCode::NOT_FOUND,

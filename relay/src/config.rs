@@ -16,6 +16,8 @@ pub const DEFAULT_CACHE_SIZE: usize = 1_000_000;
 pub const DEFAULT_HTTP_PORT: u16 = 6881;
 pub const DEFAULT_HTTP_MAX_CONNECTIONS: usize = 1_024;
 pub const DEFAULT_HTTP_MAX_CONNECTION_AGE_SECONDS: u64 = 5 * 60;
+pub const DEFAULT_HTTP_MAX_BATCH_KEYS: usize = 64;
+pub const MAX_HTTP_MAX_BATCH_KEYS: usize = 1_024;
 pub const CACHE_DIR: &str = "pkarr-cache";
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -50,6 +52,8 @@ pub struct HttpConfig {
     pub max_connections: usize,
     #[serde(default = "default_http_max_connection_age_seconds")]
     pub max_connection_age_seconds: u64,
+    #[serde(default = "default_http_max_batch_keys")]
+    pub max_batch_keys: usize,
 }
 
 impl Default for HttpConfig {
@@ -59,6 +63,7 @@ impl Default for HttpConfig {
             port: default_http_port(),
             max_connections: default_http_max_connections(),
             max_connection_age_seconds: default_http_max_connection_age_seconds(),
+            max_batch_keys: default_http_max_batch_keys(),
         }
     }
 }
@@ -167,6 +172,10 @@ fn default_http_max_connection_age_seconds() -> u64 {
     DEFAULT_HTTP_MAX_CONNECTION_AGE_SECONDS
 }
 
+fn default_http_max_batch_keys() -> usize {
+    DEFAULT_HTTP_MAX_BATCH_KEYS
+}
+
 fn default_cache_size() -> usize {
     DEFAULT_CACHE_SIZE
 }
@@ -179,7 +188,7 @@ fn default_maximum_ttl() -> u32 {
     DEFAULT_MAXIMUM_TTL
 }
 
-fn validate_http(http: &HttpConfig) -> Result<()> {
+pub(crate) fn validate_http(http: &HttpConfig) -> Result<()> {
     anyhow::ensure!(
         http.max_connections > 0,
         "http.max_connections must be greater than zero"
@@ -192,6 +201,15 @@ fn validate_http(http: &HttpConfig) -> Result<()> {
     anyhow::ensure!(
         http.max_connection_age_seconds > 0,
         "http.max_connection_age_seconds must be greater than zero"
+    );
+    anyhow::ensure!(
+        http.max_batch_keys > 0,
+        "http.max_batch_keys must be greater than zero"
+    );
+    anyhow::ensure!(
+        http.max_batch_keys <= MAX_HTTP_MAX_BATCH_KEYS,
+        "http.max_batch_keys must be less than or equal to {}",
+        MAX_HTTP_MAX_BATCH_KEYS
     );
 
     Ok(())
@@ -228,7 +246,8 @@ fn resolve_cache_path(cache_path: PathBuf, config_file_path: &Path) -> Result<Pa
 mod tests {
     use super::{
         validate_cache_ttl, validate_http, CacheConfig, HttpConfig, RelayConfig,
-        DEFAULT_HTTP_MAX_CONNECTIONS, DEFAULT_HTTP_MAX_CONNECTION_AGE_SECONDS,
+        DEFAULT_HTTP_MAX_BATCH_KEYS, DEFAULT_HTTP_MAX_CONNECTIONS,
+        DEFAULT_HTTP_MAX_CONNECTION_AGE_SECONDS, MAX_HTTP_MAX_BATCH_KEYS,
     };
 
     #[test]
@@ -335,5 +354,47 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]"#,
         assert!(err
             .to_string()
             .contains("cache.minimum_ttl must be less than or equal to cache.maximum_ttl"));
+    }
+
+    #[test]
+    fn http_max_batch_keys_defaults_and_can_be_overridden() {
+        let default_config: RelayConfig = toml::from_str("[http]\nport = 1234").unwrap();
+        assert_eq!(
+            default_config.http.max_batch_keys,
+            DEFAULT_HTTP_MAX_BATCH_KEYS
+        );
+
+        let custom: RelayConfig = toml::from_str("[http]\nmax_batch_keys = 32").unwrap();
+        validate_http(&custom.http).unwrap();
+        assert_eq!(custom.http.max_batch_keys, 32);
+    }
+
+    #[test]
+    fn http_max_batch_keys_must_be_within_bounds() {
+        let zero = HttpConfig {
+            max_batch_keys: 0,
+            ..Default::default()
+        };
+        assert!(validate_http(&zero)
+            .unwrap_err()
+            .to_string()
+            .contains("http.max_batch_keys must be greater than zero"));
+
+        let too_large = HttpConfig {
+            max_batch_keys: MAX_HTTP_MAX_BATCH_KEYS + 1,
+            ..Default::default()
+        };
+        assert!(validate_http(&too_large)
+            .unwrap_err()
+            .to_string()
+            .contains("http.max_batch_keys must be less than or equal to"));
+    }
+
+    #[test]
+    fn bundled_example_config_deserializes_and_validates() {
+        let config: RelayConfig = toml::from_str(include_str!("config.example.toml")).unwrap();
+        validate_http(&config.http).unwrap();
+        validate_cache_ttl(&config.cache).unwrap();
+        assert_eq!(config.http.max_batch_keys, DEFAULT_HTTP_MAX_BATCH_KEYS);
     }
 }

@@ -1716,6 +1716,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "bytes",
  "clap",
  "governor",
@@ -1728,6 +1729,7 @@ dependencies = [
  "pkarr",
  "reqwest",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
  "tower-http 0.7.1",

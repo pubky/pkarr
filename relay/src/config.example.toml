@@ -2,6 +2,8 @@
 [http]
 # The port number to run the HTTP server on. 
 port = 6881
+# Maximum number of public keys accepted in a single /batch request.
+max_batch_keys = 64
 # Use the TCP peer address for client IP-based limits (the default).
 client_identity = { mode = "direct" }
 
