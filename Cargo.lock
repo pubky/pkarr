@@ -1648,7 +1648,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pkarr"
-version = "9.0.0"
+version = "9.0.1"
 dependencies = [
  "anyhow",
  "async-compat",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "pkarr-js"
-version = "9.0.0"
+version = "9.0.1"
 dependencies = [
  "cfg_aliases",
  "console_error_panic_hook",
@@ -1712,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "pkarr-relay"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "axum",

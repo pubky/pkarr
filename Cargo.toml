@@ -6,7 +6,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "9.0.0"
+version = "9.0.1"
 
 [workspace.dependencies]
 mainline = { version = "8", default-features = false, features = ["async"] }
