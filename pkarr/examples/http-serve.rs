@@ -65,7 +65,7 @@ async fn publish_server_pkarr(
     keypair: &Keypair,
     socket_addr: &SocketAddr,
 ) -> anyhow::Result<()> {
-    let mut svcb = SVCB::new(0, ".".try_into().expect("infallible"));
+    let mut svcb = SVCB::new(1, ".".try_into().expect("infallible"));
     svcb.set_port(socket_addr.port());
 
     let signed_packet = SignedPacket::builder()
