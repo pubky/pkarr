@@ -11,14 +11,14 @@
 //! For asynchronous packet sources, use [`derive_resolution_async`] with an
 //! [`AsyncPacketProvider`].
 //! Missing evidence is never a negative answer.
-//! The host authenticates every candidate with `Resolution::tls_public_key`
-//! and uses the original `Resolution::service` name as TLS SNI.
+//! [`Resolution::candidates`] contains compatible routes in signed priority order.
+//! [`EndpointTarget::DirectTls`] uses the final owner's raw TLS key and the
+//! original service as SNI. [`EndpointTarget::Icann`] uses Web PKI for the
+//! signed hostname. Select either type with [`ResolutionRequest::with_endpoint_filter`].
+//! The caller owns DNS, TLS verification, and connection attempts.
 //!
-//! Supports same-name HTTPS ServiceMode records and direct raw-key TLS using
-//! the final routing owner's Pubky key. HTTPS AliasMode delegates routing and
-//! TLS authentication to that owner. Separate TLS delegation records are ignored.
-//! Public DNS alias targets, routing CNAMEs, alternate ServiceMode targets,
-//! CA TLS, certificates, ECH, and HTTP/3 are not implemented.
+//! HTTPS AliasMode follows Pubky names. Public DNS alias targets, routing
+//! CNAMEs, ECH, and HTTP/3 are unsupported.
 
 mod error;
 mod provider;
@@ -33,8 +33,8 @@ pub use error::Error;
 pub use pkarr::{PublicKey, SignedPacket};
 pub use provider::{AsyncPacketProvider, PacketProvider};
 pub use resolution::{
-    derive_resolution, derive_resolution_async, EndpointCandidate, HttpProtocol, Resolution,
-    ResolutionRequest,
+    derive_resolution, derive_resolution_async, EndpointCandidate, EndpointFilter, EndpointTarget,
+    HttpProtocol, Resolution, ResolutionRequest,
 };
 pub use service_name::ServiceName;
 

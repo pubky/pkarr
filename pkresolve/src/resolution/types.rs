@@ -29,8 +29,29 @@ impl HttpProtocol {
     }
 }
 
-/// Original service scope and client-supported protocols.
-/// Raw-key Pubky authentication is the only supported authentication mode.
+/// Which signed HTTPS endpoint types the caller can use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndpointFilter {
+    /// Include direct TLS and ICANN endpoints in signed priority order.
+    #[default]
+    All,
+    /// Include only hostnames authenticated with Web PKI.
+    IcannOnly,
+    /// Include only addresses authenticated with the final owner's raw key.
+    DirectOnly,
+}
+
+impl EndpointFilter {
+    pub(super) fn allows(self, target: &EndpointTarget) -> bool {
+        match self {
+            Self::All => true,
+            Self::IcannOnly => matches!(target, EndpointTarget::Icann { .. }),
+            Self::DirectOnly => matches!(target, EndpointTarget::DirectTls(_)),
+        }
+    }
+}
+
+/// Original service scope, client-supported protocols, and local endpoint filter.
 /// With `service-protocol`, supports Serde using `service`, `url_port`, and
 /// `supported_alpn` fields. Deserialization validates all fields and removes
 /// duplicate ALPNs while preserving preference order.
@@ -48,6 +69,8 @@ pub struct ResolutionRequest {
         serde(rename = "supported_alpn", deserialize_with = "deserialize_protocols")
     )]
     supported_protocols: Vec<HttpProtocol>,
+    #[cfg_attr(feature = "service-protocol", serde(skip))]
+    endpoint_filter: EndpointFilter,
 }
 
 #[cfg(feature = "service-protocol")]
@@ -93,10 +116,24 @@ impl ResolutionRequest {
             service,
             url_port,
             supported_protocols,
+            endpoint_filter: EndpointFilter::All,
         })
     }
 
-    /// Original scoped service name, also retained as SNI and HTTP host.
+    /// Select endpoint types after following signed aliases. Defaults to all types.
+    /// This preference is applied locally and omitted from relay requests.
+    #[must_use]
+    pub fn with_endpoint_filter(mut self, filter: EndpointFilter) -> Self {
+        self.endpoint_filter = filter;
+        self
+    }
+
+    /// Endpoint types the caller can use.
+    pub fn endpoint_filter(&self) -> EndpointFilter {
+        self.endpoint_filter
+    }
+
+    /// Original scoped service name, also used as SNI for direct TLS.
     pub fn service(&self) -> &ServiceName {
         &self.service
     }
@@ -117,16 +154,27 @@ impl ResolutionRequest {
     }
 }
 
-/// One compatible route, authenticated with the resolution's TLS public key.
+/// How to connect to and authenticate a signed HTTPS endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "service-protocol",
-    derive(serde::Serialize, serde::Deserialize)
-)]
+pub enum EndpointTarget {
+    /// Signed addresses and hints. Authenticate with [`Resolution::tls_public_key`]
+    /// and use the original service name as SNI.
+    DirectTls(Vec<IpAddr>),
+    /// HTTPS endpoint authenticated with Web PKI.
+    Icann {
+        /// Hostname for the HTTPS request, SNI, and certificate verification.
+        hostname: String,
+        /// Optional IPv4 and IPv6 hints from this endpoint's HTTPS record.
+        address_hints: Vec<IpAddr>,
+    },
+}
+
+/// One compatible route from a signed HTTPS ServiceMode record.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointCandidate {
-    /// Signed addresses and hints, deduplicated. The host chooses address order.
-    pub addresses: Vec<IpAddr>,
-    /// Selected connection port; it does not change the URL or HTTP authority.
+    /// Connection destination and required authentication method.
+    pub target: EndpointTarget,
+    /// Effective connection port from the HTTPS record or the original URL.
     pub port: NonZeroU16,
     /// Lower values are preferred; callers shuffle equal-priority candidates.
     pub priority: u16,
@@ -134,23 +182,18 @@ pub struct EndpointCandidate {
     pub protocols: Vec<HttpProtocol>,
 }
 
-/// Routes sharing a raw TLS key and a reuse deadline.
-/// This describes how to authenticate a peer; it does not establish TLS identity.
+/// Connection options for an original Pubky service, with a shared reuse deadline.
 #[derive(Clone, Debug)]
 pub struct Resolution {
-    /// Original service for HTTP authority and TLS SNI.
+    /// Original Pubky service requested by the caller.
     pub service: ServiceName,
-    /// Required raw TLS key for every candidate. HTTPS AliasMode delegates
-    /// authentication to the final routing owner's key. Without an alias,
-    /// this is the original service's key. CA authentication cannot replace it.
-    pub tls_public_key: PublicKey,
-    /// Original URL port for HTTP authority construction.
+    /// Original URL port.
     pub url_port: u16,
-    /// Candidates sorted by ascending priority. Equal-priority order has no
-    /// preference meaning; the host scheduler chooses attempt order.
+    /// Final routing owner's raw TLS key for direct connections.
+    pub tls_public_key: PublicKey,
+    /// Compatible endpoints in ascending signed priority order across target types.
     pub candidates: Vec<EndpointCandidate>,
     /// Earliest expiry of all packets used to derive these candidates.
-    /// The complete result may be reused until this time.
     pub expires_at: Instant,
 }
 

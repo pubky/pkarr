@@ -62,7 +62,7 @@ pub enum Preparation {
 
 /// A validated original request and its service request body.
 /// Keep this value until the HTTP response arrives; it binds bundle acceptance
-/// to the original service, URL port, and protocol preferences.
+/// to the original service, URL port, protocol preferences, and local endpoint filter.
 #[derive(Debug)]
 pub struct BundleRequest {
     request: ResolutionRequest,

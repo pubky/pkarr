@@ -1,8 +1,8 @@
 # How pkresolve resolves a service
 
 Given a Pubky service name, a URL port, and the protocols a client speaks,
-`pkresolve` answers two questions. Where can the client connect? Which raw
-TLS public key must the peer prove it owns?
+`pkresolve` answers two questions. Where can the client connect? How should
+the client authenticate the peer?
 
 The relay and the client run the same resolver with different packet sources.
 The relay looks up signed PKARR packets in its cache or on the DHT and returns
@@ -25,9 +25,12 @@ flowchart TD
 
 1. **Request and result.** A `ServiceName` pairs an exact name such as
    `app.<key>` with the public key that owns it. A `ResolutionRequest` adds
-   the URL port and the client's HTTP protocol preferences. A `Resolution`
-   keeps the original service and port, the required TLS key, the endpoint
-   candidates, and their shared expiry. [Service names][names] ·
+   the URL port, supported HTTP protocols, and an endpoint filter. By default,
+   `Resolution.candidates` includes direct TLS addresses and signed ICANN
+   hostnames in one list ordered by signed priority. Use `IcannOnly` or
+   `DirectOnly` to select one type. Each candidate carries its effective port
+   and compatible protocols.
+   [Service names][names] ·
    [Request and result types][types]
 2. **Packet lookup.** A `PacketProvider` supplies a validated packet for an
    owner key. A map of verified packets implements this interface directly.

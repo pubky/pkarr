@@ -7,7 +7,7 @@ use super::{
     Resolution, ResolutionRequest,
 };
 
-/// Derive routes with direct raw-key TLS for the requested Pubky service.
+/// Derive direct TLS routes and signed HTTPS hostname alternatives for a Pubky service.
 /// The provider supplies the validated packet and owns caching, proof collection,
 /// and I/O timeouts. The result expires at the earliest packet deadline in the
 /// alias chain. Traversal visits at most 32 names and rejects loops.

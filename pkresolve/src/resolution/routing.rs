@@ -7,11 +7,11 @@ use pkarr::dns::{
     Name, ResourceRecord,
 };
 
-use crate::{Error, ServiceName, SignedPacket};
+use crate::{Error, PublicKey, ServiceName, SignedPacket};
 
 use super::{
     https_records::{https_alias, https_services},
-    EndpointCandidate, ResolutionRequest,
+    EndpointCandidate, EndpointTarget, ResolutionRequest,
 };
 
 pub(super) enum PacketRouting {
@@ -36,45 +36,101 @@ pub(super) fn route_packet(
             })?;
         return Ok(PacketRouting::Alias(target));
     }
-    let services = https_services(&records, request.supported_protocols())?;
+    let mut candidates = service_candidates(&records, routing_owner, request)?;
+    candidates.retain(|candidate| request.endpoint_filter().allows(&candidate.target));
+    if candidates.is_empty() {
+        return Err(Error::NoCompatibleEndpoint);
+    }
+    candidates.sort_by_key(|candidate| candidate.priority);
+    Ok(PacketRouting::Endpoints(candidates))
+}
+
+/// Validate compatible records before the caller filters by target type.
+fn service_candidates(
+    records: &[&ResourceRecord<'_>],
+    owner: &ServiceName,
+    request: &ResolutionRequest,
+) -> Result<Vec<EndpointCandidate>, Error> {
+    let services = https_services(records, request.supported_protocols())?;
     if services.is_empty() {
         return Err(Error::NoCompatibleEndpoint);
     }
-    let mut candidates = Vec::with_capacity(services.len());
-    let mut has_supported_target = false;
+
+    let owner_addresses = address_records(records);
+    let mut candidates = Vec::new();
+    let mut missing_direct_addresses = false;
     for (service, protocols) in services {
-        if service.target.iter().next().is_some()
-            && !same_name(&service.target, routing_owner.as_str())
-        {
-            // Unsupported targets must not suppress usable same-service routes.
+        let Some(target) = endpoint_target(service, owner, &owner_addresses) else {
             continue;
-        }
-        has_supported_target = true;
-        let port = match service.get_param(3) {
-            Some(SVCParam::Port(port)) => {
-                NonZeroU16::new(*port).ok_or(Error::InvalidRecord("port zero"))?
-            }
-            _ => request.nonzero_url_port(),
         };
-        let addresses = addresses(&records, service);
-        if addresses.is_empty() {
+        let port = connection_port(service, request)?;
+        if matches!(&target, EndpointTarget::DirectTls(addresses) if addresses.is_empty()) {
+            missing_direct_addresses = true;
             continue;
         }
         candidates.push(EndpointCandidate {
-            addresses,
+            target,
             port,
             priority: service.priority,
             protocols,
         });
     }
-    if !has_supported_target {
-        return Err(Error::Unsupported("alternate HTTPS target"));
+
+    if !candidates.is_empty() {
+        Ok(candidates)
+    } else if missing_direct_addresses {
+        Err(Error::NoAddresses)
+    } else {
+        Err(Error::Unsupported("alternate HTTPS target"))
     }
-    if candidates.is_empty() {
-        return Err(Error::NoAddresses);
+}
+
+fn endpoint_target(
+    service: &SVCB<'_>,
+    owner: &ServiceName,
+    owner_addresses: &[IpAddr],
+) -> Option<EndpointTarget> {
+    let hints = address_hints(service);
+    if service.target.iter().next().is_none() || same_name(&service.target, owner.as_str()) {
+        let addresses = owner_addresses.iter().copied().chain(hints);
+        Some(EndpointTarget::DirectTls(unique_addresses(addresses)))
+    } else {
+        Some(EndpointTarget::Icann {
+            hostname: icann_hostname(&service.target)?,
+            address_hints: unique_addresses(hints),
+        })
     }
-    candidates.sort_by_key(|candidate| candidate.priority);
-    Ok(PacketRouting::Endpoints(candidates))
+}
+
+fn connection_port(service: &SVCB<'_>, request: &ResolutionRequest) -> Result<NonZeroU16, Error> {
+    match service.get_param(3) {
+        Some(SVCParam::Port(port)) => {
+            NonZeroU16::new(*port).ok_or(Error::InvalidRecord("port zero"))
+        }
+        _ => Ok(request.nonzero_url_port()),
+    }
+}
+
+/// Preserve DNS label boundaries before passing a signed hostname to a URL API.
+fn icann_hostname(target: &Name<'_>) -> Option<String> {
+    if !target.is_valid() {
+        return None;
+    }
+    let hostname = target.to_string().to_ascii_lowercase();
+    let suffix = hostname.rsplit('.').next()?;
+    // URL parsers interpret numeric final labels as IPv4, including hex forms.
+    let numeric = suffix.bytes().all(|b| b.is_ascii_digit())
+        || suffix
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if hostname.len() > 253
+        || hostname.contains('_')
+        || numeric
+        || suffix.parse::<PublicKey>().is_ok()
+    {
+        return None;
+    }
+    Some(hostname)
 }
 
 fn check_routing_cname(records: &[&ResourceRecord<'_>]) -> Result<(), Error> {
@@ -117,25 +173,33 @@ fn same_name(name: &Name<'_>, expected: &str) -> bool {
             .all(|(label, expected)| label.as_ref().eq_ignore_ascii_case(expected.as_bytes()))
 }
 
-fn addresses(records: &[&ResourceRecord<'_>], service: &SVCB<'_>) -> Vec<IpAddr> {
-    let mut result: Vec<_> = records
+fn address_records(records: &[&ResourceRecord<'_>]) -> Vec<IpAddr> {
+    records
         .iter()
         .filter_map(|record| match &record.rdata {
             RData::A(address) => Some(IpAddr::V4(address.address.into())),
             RData::AAAA(address) => Some(IpAddr::V6(address.address.into())),
             _ => None,
         })
-        .collect();
-    // Hints are signed by the same routing authority and do not affect TLS.
-    // Scheduling address records versus hints remains the host's responsibility.
-    for param in service.iter_params() {
-        match param {
-            SVCParam::Ipv4Hint(ips) => result.extend(ips.iter().map(|ip| IpAddr::V4((*ip).into()))),
-            SVCParam::Ipv6Hint(ips) => result.extend(ips.iter().map(|ip| IpAddr::V6((*ip).into()))),
-            _ => {}
-        }
-    }
+        .collect()
+}
+
+fn address_hints<'a>(service: &'a SVCB<'_>) -> impl Iterator<Item = IpAddr> + 'a {
+    let ipv4 = match service.get_param(4) {
+        Some(SVCParam::Ipv4Hint(ips)) => ips.as_slice(),
+        _ => &[],
+    };
+    let ipv6 = match service.get_param(6) {
+        Some(SVCParam::Ipv6Hint(ips)) => ips.as_slice(),
+        _ => &[],
+    };
+    ipv4.iter()
+        .map(|&ip| IpAddr::V4(ip.into()))
+        .chain(ipv6.iter().map(|&ip| IpAddr::V6(ip.into())))
+}
+
+/// Keep the first occurrence so deduplication preserves address order.
+fn unique_addresses(addresses: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
     let mut seen = HashSet::new();
-    result.retain(|address| seen.insert(*address));
-    result
+    addresses.filter(|address| seen.insert(*address)).collect()
 }

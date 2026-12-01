@@ -92,6 +92,7 @@ fn service_request_preserves_scope_port_and_protocol_preferences() {
     let Preparation::Ready(cached) = client.prepare(original).unwrap() else {
         panic!("accepted bundle should populate the cache");
     };
+    assert_eq!(cached.tls_public_key, resolved.tls_public_key);
     assert_eq!(cached.candidates, resolved.candidates);
 }
 
@@ -163,6 +164,12 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
             "priority": 0,
             "protocols": ["h2"],
         }],
+        "icann_endpoints": [{
+            "hostname": "unsigned.example",
+            "port": 443,
+            "priority": 1,
+            "protocols": ["http/1.1"],
+        }],
         "valid_until_unix_ms": u64::MAX,
     });
     let mut client = ServiceClient::default();
@@ -172,12 +179,13 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
     let resolved = client
         .accept_bundle(fetch, &serde_json::to_vec(&response).unwrap())
         .unwrap();
+    assert_eq!(resolved.candidates.len(), 1);
     assert_eq!(resolved.service, *request(&key).service());
     assert_eq!(resolved.tls_public_key, key.public_key());
     assert_eq!(resolved.url_port, 8443);
     assert_eq!(
-        resolved.candidates[0].addresses[0].to_string(),
-        "203.0.113.10"
+        resolved.candidates[0].target,
+        pkresolve::EndpointTarget::DirectTls(vec!["203.0.113.10".parse().unwrap()])
     );
     assert_eq!(resolved.candidates[0].port.get(), 8443);
     assert!(
@@ -260,6 +268,7 @@ fn duplicate_packets_leave_previously_cached_routes_unchanged() {
     let Preparation::Ready(cached) = client.prepare(request(&key)).unwrap() else {
         panic!("failed response should preserve the cached resolution");
     };
+    assert_eq!(cached.tls_public_key, accepted.tls_public_key);
     assert_eq!(cached.candidates, accepted.candidates);
 }
 
@@ -302,6 +311,7 @@ fn tampered_packets_leave_existing_cache_unchanged() {
         let Preparation::Ready(cached) = client.prepare(request(&key)).unwrap() else {
             panic!("failed response must preserve cache");
         };
+        assert_eq!(cached.tls_public_key, accepted.tls_public_key);
         assert_eq!(cached.candidates, accepted.candidates);
         assert!(matches!(
             client.prepare(request(&other)).unwrap(),

@@ -51,6 +51,12 @@ A successful response has status `200`, content type `application/json`, and
         "protocols": ["h2", "http/1.1"]
       }
     ],
+    "icann_endpoints": [{
+      "hostname": "homeserver.example",
+      "port": 443,
+      "priority": 10,
+      "protocols": ["http/1.1"]
+    }],
     "valid_until_unix_ms": 1792584270000
   }
 }
@@ -88,20 +94,25 @@ The endpoint delegates routing decisions to PKResolve's implementation:
 HTTPS AliasMode follows exact target names within Pubky namespaces. Every
 packet used is included in the bundle, and the earliest packet expiry limits
 the result. Aliases delegate TLS authentication to the final routing owner,
-reported as `tls_public_key`. The original HTTP authority and SNI are retained.
+reported as `tls_public_key`. Direct routes retain the original HTTP authority and SNI.
 Loops and chains longer than 32 names are rejected. Multiple aliases select
 the first in signed packet order so clients can reproduce the resolution. Alias parameters are ignored.
 
-Routing CNAMEs, public DNS alias targets, alternate ServiceMode targets,
-CA authentication, ECH, and HTTP/3 are unsupported. Separate TLS delegation
-records are ignored; they do not change the key selected by HTTPS alias
-traversal. The endpoint returns packets, not an HTTP redirect or proxied
-application content.
+A positive-priority HTTPS record for a DNS hostname supplies an ICANN route.
+The optional `icann_endpoints` list carries those hostnames, their ports,
+priorities, and compatible protocols. An endpoint can include `address_hints`,
+an array of IPv4 and IPv6 strings from its HTTPS record. An absent field means
+the endpoint has no hints. A missing endpoint list means no hostname
+alternatives. A hostname-only result has an empty `candidates` list.
+Each summary list is ordered by priority. On local replay, PKResolve returns
+one priority-ordered list and applies the caller's endpoint filter. The relay
+request body is the same for all filters. A client may try signed hostnames
+after direct connection timeouts. For hostname routes, the HTTPS origin and
+certificate identity use the advertised DNS hostname. The raw key in
+`tls_public_key` applies only to direct connections.
 
-Alternate-target HTTPS ServiceMode records are skipped when selecting routes.
-They do not prevent usable same-service records from resolving. If all
-protocol-compatible ServiceMode records use alternate targets, resolution
-returns `422` with `unsupported resolution feature: alternate HTTPS target`.
+DNS AliasMode targets outside Pubky namespaces, routing CNAMEs, ECH, and
+HTTP/3 are unsupported. Separate TLS delegation records are ignored.
 
 Lookups use the relay's existing LMDB cache and `CacheFirst` policy, including
 its configured minimum and maximum TTLs. Cache misses and entries expired

@@ -83,31 +83,36 @@ Both entry points share routing and freshness checks. The synchronous entry
 point needs no executor. The async entry point awaits each packet lookup;
 dropping its future drops the pending lookup. Providers own I/O timeouts.
 
-Supports same-name HTTPS ServiceMode, multiple endpoints, signed addresses and
-hints, HTTP/1.1, HTTP/2, and HTTPS AliasMode within Pubky namespaces.
-CNAME routing, public DNS alias targets, alternate ServiceMode targets,
-CA TLS, ECH, and HTTP/3 are not implemented. Separate TLS delegation records
-are ignored; HTTPS AliasMode delegates both routing and TLS authentication.
+`Resolution.candidates` lists compatible HTTPS endpoints in ascending signed
+priority across both target types. Equal priorities have equal preference.
+Each candidate includes its connection port and compatible protocols.
 
-AliasMode overrides ServiceMode and ignores alias parameters. Targets are exact
-names, including any port prefix. Each alias delegates TLS authentication;
-the final routing owner supplies the required raw public key. The original
-service remains the HTTP authority and SNI, and the URL port is unchanged.
-Traversal rejects loops and visits at most 32 names. The result expires at the
-earliest packet deadline in the chain. When multiple aliases exist, the first
-in signed packet order is selected so relay bundles
-can be replayed deterministically, rather than randomly choosing another path.
+- For `EndpointTarget::DirectTls(addresses)`, connect to a signed address or
+  hint. Use the original service as HTTP authority and SNI, and verify
+  `resolution.tls_public_key`.
+- For `EndpointTarget::Icann { hostname, address_hints }`, resolve the hostname
+  through DNS. While waiting for DNS, a client can try a signed hint from this
+  endpoint's HTTPS record. Use the hostname for SNI and Web PKI verification
+  even when connecting to a hinted address.
 
-Alternate-target ServiceMode records are skipped so they do not suppress
-usable same-service routes. If every protocol-compatible record has an
-alternate target, resolution returns `Unsupported("alternate HTTPS target")`.
+Requests default to `EndpointFilter::All`. A browser can request only hostname
+routes with `request.with_endpoint_filter(EndpointFilter::IcannOnly)`. Use
+`DirectOnly` for a client that requires raw-key TLS. All three follow the same
+signed aliases. If no compatible endpoint matches the filter, resolution
+returns `NoCompatibleEndpoint`.
 
-Use `resolution.service` as TLS SNI and require `resolution.tls_public_key`
-for every candidate. Preserve the original HTTP authority. Check
-`resolution.expires_at` before reuse; it follows the earliest packet deadline
-in the alias chain, using each packet's shortest TTL aged from `last_seen`.
+A native client can use the combined list to try an advertised hostname after
+a direct connection times out. A TLS identity failure is an authentication
+error. The caller owns connection attempts and retry policy.
 
-Run the direct ServiceMode example from the repository root:
+Pubky HTTPS aliases delegate route publication to the final packet owner.
+An alias overrides ServiceMode records at the same name. The resolver rejects
+loops, visits at most 32 names, and uses the first alias in signed packet
+order. Check `resolution.expires_at` before using a candidate. The earliest
+packet deadline limits the entire result, including after a failed attempt.
+Public DNS AliasMode targets, CNAME routing, ECH, and HTTP/3 are unsupported.
+
+Run the mixed ServiceMode example from the repository root:
 
 ```sh
 cargo run -p pkresolve --example resolve_pubky --offline

@@ -25,7 +25,8 @@ use pkarr::{
 use pkresolve::{
     service_client::{Error as ClientError, Preparation},
     service_protocol::{ResolveBundle, ResolveErrorBundle, BUNDLE_SCHEMA},
-    AsyncPacketProvider, HttpProtocol, ResolutionRequest, ServiceClient,
+    AsyncPacketProvider, EndpointFilter, EndpointTarget, HttpProtocol, ResolutionRequest,
+    ServiceClient,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -201,7 +202,11 @@ async fn cached_bundle_round_trips_through_service_client_without_refreshing_obs
     let summary = &bundle.resolution;
     assert_eq!(summary.service, original.service().as_str());
     assert_eq!(summary.url_port, original.url_port());
-    assert_eq!(summary.candidates, resolution.candidates);
+    assert_eq!(summary.candidates.len(), 1);
+    assert_eq!(
+        summary.candidates[0].addresses,
+        vec!["203.0.113.10".parse::<IpAddr>().unwrap()]
+    );
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -212,8 +217,8 @@ async fn cached_bundle_round_trips_through_service_client_without_refreshing_obs
     assert_eq!(resolution.url_port, 8443);
     assert_eq!(resolution.candidates[0].port.get(), 8443);
     assert_eq!(
-        resolution.candidates[0].addresses,
-        vec!["203.0.113.10".parse::<IpAddr>().unwrap()]
+        resolution.candidates[0].target,
+        EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
     );
     assert!(matches!(
         client.prepare(original).unwrap(),
@@ -342,7 +347,7 @@ async fn absent_packet_and_incompatible_service_are_distinct_failures() {
 }
 
 #[tokio::test]
-async fn direct_service_with_alternate_fallback_returns_bundle() {
+async fn one_bundle_serves_icann_and_direct_lookups() {
     let relay = TestRelay::new(None).await;
     let keypair = Keypair::random();
     let mut direct = SVCB::new(1, ".".try_into().unwrap());
@@ -367,7 +372,14 @@ async fn direct_service_with_alternate_fallback_returns_bundle() {
     )
     .unwrap();
     let mut client = ServiceClient::default();
-    let Preparation::Fetch(fetch) = client.prepare(request).unwrap() else {
+    let Preparation::Fetch(fetch) = client
+        .prepare(
+            request
+                .clone()
+                .with_endpoint_filter(EndpointFilter::IcannOnly),
+        )
+        .unwrap()
+    else {
         panic!("empty cache should require a bundle");
     };
     let response = relay.post(fetch.body().to_owned()).await;
@@ -375,11 +387,38 @@ async fn direct_service_with_alternate_fallback_returns_bundle() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let bundle: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
     let result = client.accept_bundle(fetch, &bytes).unwrap();
-    assert_eq!(bundle.resolution.candidates, result.candidates);
+    assert_eq!(bundle.resolution.candidates.len(), 1);
+    assert_eq!(
+        bundle.resolution.candidates[0].addresses,
+        [IpAddr::V4(address)]
+    );
+    assert_eq!(bundle.resolution.icann_endpoints.len(), 1);
+    assert_eq!(
+        bundle.resolution.icann_endpoints[0].hostname,
+        "homeserver.pubky.app"
+    );
     assert_eq!(result.service.public_key(), &keypair.public_key());
     assert_eq!(result.candidates.len(), 1);
-    assert_eq!(result.candidates[0].port.get(), 6287);
-    assert_eq!(result.candidates[0].addresses, vec![IpAddr::V4(address)]);
+    assert_eq!(
+        result.candidates[0].target,
+        EndpointTarget::Icann {
+            hostname: "homeserver.pubky.app".into(),
+            address_hints: vec![]
+        }
+    );
+    assert_eq!(result.candidates[0].port.get(), 443);
+    let Preparation::Ready(direct) = client
+        .prepare(request.with_endpoint_filter(EndpointFilter::DirectOnly))
+        .unwrap()
+    else {
+        panic!("direct endpoints should resolve from the same cached packet");
+    };
+    assert_eq!(direct.candidates.len(), 1);
+    assert_eq!(direct.candidates[0].port.get(), 6287);
+    assert_eq!(
+        direct.candidates[0].target,
+        EndpointTarget::DirectTls(vec![IpAddr::V4(address)])
+    );
 }
 
 #[tokio::test]

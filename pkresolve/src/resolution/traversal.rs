@@ -94,8 +94,8 @@ impl<'a> ResolutionTraversal<'a> {
                 }
                 Ok(ResolutionStep::Complete(Resolution {
                     service: self.request.service().clone(),
-                    tls_public_key: self.routing_owner.public_key().clone(),
                     url_port: self.request.url_port(),
+                    tls_public_key: self.routing_owner.public_key().clone(),
                     candidates,
                     expires_at,
                 }))
@@ -174,8 +174,8 @@ mod tests {
         assert_eq!(resolution.candidates.len(), 1);
         assert_eq!(resolution.candidates[0].port.get(), 8443);
         assert_eq!(
-            resolution.candidates[0].addresses,
-            vec!["203.0.113.10".parse::<IpAddr>().unwrap()]
+            resolution.candidates[0].target,
+            crate::EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
         );
     }
 }

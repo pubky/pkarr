@@ -15,7 +15,8 @@ use pkarr::{
     Keypair, SignedPacket, SignedPacketBuilder,
 };
 use pkresolve::{
-    derive_resolution, Error, HttpProtocol, PublicKey, Resolution, ResolutionRequest, ServiceName,
+    derive_resolution, EndpointCandidate, EndpointFilter, EndpointTarget, Error, HttpProtocol,
+    PublicKey, Resolution, ResolutionRequest, ServiceName,
 };
 
 const TTL: u32 = 300;
@@ -114,8 +115,8 @@ fn direct_route_uses_verified_key_and_preserves_original_service() {
     let result = resolve(&req, &[proof(direct_builder(), &alice, 10, 0)]).unwrap();
     let candidate = &result.candidates[0];
     assert_eq!(
-        candidate.addresses.as_slice(),
-        &["203.0.113.10".parse::<IpAddr>().unwrap()]
+        candidate.target,
+        EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
     );
     assert_eq!(candidate.port.get(), 443);
     assert_eq!(result.service.public_key(), &alice.public_key());
@@ -476,48 +477,93 @@ fn unsupported_aliases_take_precedence_over_service_records() {
         resolve(&request(&alice), &[packet]),
         Err(Error::ServiceUnavailable)
     ));
-    let packet = proof(
-        SignedPacket::builder().https(name("."), SVCB::new(1, name("edge.example")), TTL),
-        &alice,
-        0,
-        0,
-    );
-    assert!(matches!(
-        resolve(&request(&alice), &[packet]),
-        Err(Error::Unsupported("alternate HTTPS target"))
-    ));
 }
 
 #[test]
-fn alternate_targets_do_not_suppress_supported_routes() {
-    let alice = key(1);
-    for (direct_priority, alternate_priority) in [(1, 10), (10, 1)] {
-        let direct = route(direct_priority, 6287);
-        let mut alternate = SVCB::new(alternate_priority, name("homeserver.pubky.app"));
-        alternate.set_ipv4hint(&[u32::from(
-            "192.0.2.99".parse::<std::net::Ipv4Addr>().unwrap(),
-        )]);
-        for services in [
-            [direct.clone(), alternate.clone()],
-            [alternate.clone(), direct.clone()],
-        ] {
-            let mut builder =
-                SignedPacket::builder().address(name("."), "34.65.156.171".parse().unwrap(), TTL);
-            for svc in services {
-                builder = builder.https(name("."), svc, TTL);
-            }
-            let result = resolve(&request(&alice), &[proof(builder, &alice, 0, 0)]).unwrap();
-            assert_eq!(result.service, service(&alice));
-            assert_eq!(result.candidates.len(), 1);
-            let candidate = &result.candidates[0];
-            assert_eq!(candidate.port.get(), 6287);
-            assert_eq!(candidate.priority, direct_priority);
-            assert_eq!(
-                candidate.addresses,
-                vec!["34.65.156.171".parse::<IpAddr>().unwrap()]
-            );
-        }
+fn mixed_endpoints_follow_signed_priority_and_keep_packet_order_for_ties() {
+    let owner = key(1);
+    let req = request(&owner);
+    let direct = |priority| route(priority, 6287);
+    let icann = |priority| SVCB::new(priority, name("homeserver.example"));
+
+    for (first, second, expected_ports) in [
+        (direct(10), icann(1), [443, 6287]),
+        (icann(10), direct(1), [6287, 443]),
+        (direct(5), icann(5), [6287, 443]),
+        (icann(5), direct(5), [443, 6287]),
+    ] {
+        let packet = SignedPacket::builder()
+            .https(name("."), first, TTL)
+            .https(name("."), second, TTL)
+            .address(name("."), "34.65.156.171".parse().unwrap(), TTL)
+            .sign(&owner)
+            .unwrap();
+        let result = resolve(&req, &[packet]).unwrap();
+        let ports: Vec<_> = result
+            .candidates
+            .iter()
+            .map(|candidate| candidate.port.get())
+            .collect();
+        assert_eq!(ports, expected_ports);
     }
+}
+
+#[test]
+fn filters_keep_the_selected_records_addresses_and_protocols() {
+    let owner = key(1);
+    let direct_ip: IpAddr = "34.65.156.171".parse().unwrap();
+    let ipv4 = "192.0.2.99".parse::<std::net::Ipv4Addr>().unwrap();
+    let ipv6 = "2001:db8::99".parse::<std::net::Ipv6Addr>().unwrap();
+    let mut icann = SVCB::new(10, name("homeserver.example"));
+    icann.set_port(8443);
+    icann.set_ipv4hint(&[ipv4.into(), ipv4.into()]);
+    icann.set_ipv6hint(&[ipv6.into()]);
+    let packets = [SignedPacket::builder()
+        .https(name("."), route(1, 6287), TTL)
+        .https(name("."), icann, TTL)
+        .address(name("."), direct_ip, TTL)
+        .sign(&owner)
+        .unwrap()];
+
+    let direct = request(&owner).with_endpoint_filter(EndpointFilter::DirectOnly);
+    assert_eq!(
+        resolve(&direct, &packets).unwrap().candidates,
+        [EndpointCandidate {
+            target: EndpointTarget::DirectTls(vec![direct_ip]),
+            priority: 1,
+            port: 6287.try_into().unwrap(),
+            protocols: vec![HttpProtocol::Http2, HttpProtocol::Http11],
+        }]
+    );
+
+    let browser = request(&owner).with_endpoint_filter(EndpointFilter::IcannOnly);
+    assert_eq!(
+        resolve(&browser, &packets).unwrap().candidates,
+        [EndpointCandidate {
+            target: EndpointTarget::Icann {
+                hostname: "homeserver.example".into(),
+                address_hints: vec![ipv4.into(), ipv6.into()],
+            },
+            priority: 10,
+            port: 8443.try_into().unwrap(),
+            protocols: vec![HttpProtocol::Http11],
+        }]
+    );
+}
+
+#[test]
+fn a_filter_cannot_hide_a_malformed_direct_record() {
+    let owner = key(1);
+    let packet = SignedPacket::builder()
+        .https(name("."), route(1, 0), TTL)
+        .https(name("."), SVCB::new(10, name("homeserver.example")), TTL)
+        .sign(&owner)
+        .unwrap();
+    let req = request(&owner).with_endpoint_filter(EndpointFilter::IcannOnly);
+    assert!(matches!(
+        resolve(&req, &[packet]),
+        Err(Error::InvalidRecord("port zero"))
+    ));
 }
 
 #[test]
@@ -528,22 +574,66 @@ fn alternate_target_addresses_do_not_supply_same_service_routes() {
         "192.0.2.99".parse::<std::net::Ipv4Addr>().unwrap(),
     )]);
     let builder = SignedPacket::builder().https(name("."), alternate, TTL);
-    assert!(matches!(
-        resolve(&request(&alice), &[proof(builder.clone(), &alice, 0, 0)]),
-        Err(Error::Unsupported("alternate HTTPS target"))
-    ));
-    assert!(matches!(
-        resolve(
-            &request(&alice),
-            &[proof(
-                builder.https(name("."), route(1, 6287), TTL),
-                &alice,
-                0,
-                0
-            )]
-        ),
-        Err(Error::NoAddresses)
-    ));
+    for builder in [
+        builder.clone(),
+        builder.https(name("."), route(1, 6287), TTL),
+    ] {
+        let packets = [proof(builder, &alice, 0, 0)];
+        let req = request(&alice);
+        let result = resolve(&req, &packets).unwrap();
+        assert_eq!(result.candidates.len(), 1);
+        assert_eq!(
+            result.candidates[0].target,
+            EndpointTarget::Icann {
+                hostname: "homeserver.pubky.app".into(),
+                address_hints: vec!["192.0.2.99".parse().unwrap()]
+            }
+        );
+        assert_eq!(result.candidates[0].port.get(), 443);
+        assert!(matches!(
+            resolve(
+                &req.with_endpoint_filter(EndpointFilter::DirectOnly),
+                &packets
+            ),
+            Err(Error::NoCompatibleEndpoint)
+        ));
+    }
+}
+
+#[test]
+fn icann_routes_use_compatible_hostnames_in_priority_order() {
+    let owner = key(1);
+    let other_pubky = format!("app.{}", key(2).to_z32());
+    let mut builder = SignedPacket::builder();
+    for (priority, target) in [
+        (20, "second.example"),
+        (5, "FIRST.example"),
+        (1, other_pubky.as_str()),
+        (1, "_invalid.example"),
+        (1, "127.0.0.1"),
+        (1, "0x7f000001"),
+    ] {
+        builder = builder.https(name("."), SVCB::new(priority, name(target)), TTL);
+    }
+    let mut incompatible = SVCB::new(1, name("h3.example"));
+    incompatible.set_no_default_alpn();
+    incompatible.set_alpn(&["h3".try_into().unwrap()]);
+    let packet = proof(builder.https(name("."), incompatible, TTL), &owner, 0, 0);
+    let result = resolve(&request(&owner), &[packet]).unwrap();
+    let targets: Vec<_> = result.candidates.into_iter().map(|ep| ep.target).collect();
+    assert_eq!(
+        targets,
+        [
+            EndpointTarget::Icann {
+                hostname: "first.example".into(),
+                address_hints: vec![]
+            },
+            EndpointTarget::Icann {
+                hostname: "second.example".into(),
+                address_hints: vec![]
+            },
+        ]
+    );
 }
 
 #[test]
@@ -563,8 +653,8 @@ fn hints_supply_routes_without_granting_tls_authority() {
     assert_eq!(result.service.public_key(), &alice.public_key());
     assert_eq!(result.tls_public_key, alice.public_key());
     assert_eq!(
-        result.candidates[0].addresses.as_slice(),
-        &["203.0.113.10".parse::<IpAddr>().unwrap()]
+        result.candidates[0].target,
+        EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
     );
 }
 
@@ -588,7 +678,10 @@ fn unaddressable_candidates_do_not_suppress_hinted_routes() {
         let result = resolve(&request(&alice), &[packet]).unwrap();
         assert_eq!(result.candidates.len(), 1);
         let candidate = &result.candidates[0];
-        assert_eq!(candidate.addresses, vec![IpAddr::V4(hinted_ip)]);
+        assert_eq!(
+            candidate.target,
+            EndpointTarget::DirectTls(vec![IpAddr::V4(hinted_ip)])
+        );
         assert_eq!(candidate.port.get(), 8443);
         assert_eq!(candidate.priority, 2);
     }
@@ -644,8 +737,8 @@ fn address_deduplication_preserves_record_and_hint_order_across_ip_families() {
     );
     let result = resolve(&request(&alice), &[packet]).unwrap();
     assert_eq!(
-        result.candidates[0].addresses.as_slice(),
-        &[IpAddr::V6(ipv6), IpAddr::V4(ipv4), IpAddr::V4(hinted)]
+        result.candidates[0].target,
+        EndpointTarget::DirectTls(vec![IpAddr::V6(ipv6), IpAddr::V4(ipv4), IpAddr::V4(hinted)])
     );
 }
 
@@ -665,6 +758,7 @@ fn aliases_delegate_tls_and_preserve_authority_port_and_earliest_expiry() {
     let second = proof(
         SignedPacket::builder()
             .https(name("edge"), SVCB::new(1, name(".")), TTL)
+            .https(name("edge"), SVCB::new(10, name("delegated.example")), TTL)
             .address(name("edge"), "203.0.113.11".parse().unwrap(), TTL),
         &bob,
         0,
@@ -676,16 +770,32 @@ fn aliases_delegate_tls_and_preserve_authority_port_and_earliest_expiry() {
         vec![HttpProtocol::Http11],
     )
     .unwrap();
-    let resolution = resolve(&req, &[first, second]).unwrap();
+    let packets = [first, second];
+    let resolution = resolve(&req, &packets).unwrap();
     assert_eq!(&resolution.service, req.service());
     assert_eq!(resolution.tls_public_key, bob.public_key());
     assert_eq!(resolution.url_port, 8443);
     assert_eq!(resolution.candidates[0].port.get(), 8443);
     assert_eq!(
-        resolution.candidates[0].addresses,
-        vec!["203.0.113.11".parse::<IpAddr>().unwrap()]
+        resolution.candidates[0].target,
+        EndpointTarget::DirectTls(vec!["203.0.113.11".parse::<IpAddr>().unwrap()])
     );
     assert_remaining_ttl(&resolution, 50);
+    let browser = resolve(
+        &req.with_endpoint_filter(EndpointFilter::IcannOnly),
+        &packets,
+    )
+    .unwrap();
+    assert_eq!(browser.candidates, resolution.candidates[1..]);
+    assert_eq!(browser.candidates.len(), 1);
+    assert_eq!(
+        browser.candidates[0].target,
+        EndpointTarget::Icann {
+            hostname: "delegated.example".into(),
+            address_hints: vec![]
+        }
+    );
+    assert_remaining_ttl(&browser, 50);
 }
 
 #[test]

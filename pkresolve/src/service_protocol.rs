@@ -5,9 +5,13 @@
 //! port, and protocol preferences during deserialization.
 
 use serde::{Deserialize, Serialize};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    net::IpAddr,
+    num::NonZeroU16,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
-use crate::{EndpointCandidate, Resolution};
+use crate::{EndpointTarget, HttpProtocol, Resolution};
 
 /// Supported packet bundle schema version.
 pub const BUNDLE_SCHEMA: u32 = 1;
@@ -48,6 +52,35 @@ pub struct RelayDiagnostic {
     pub message: String,
 }
 
+/// Direct TLS route in the relay summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectEndpoint {
+    /// Signed addresses and hints.
+    pub addresses: Vec<IpAddr>,
+    /// Effective connection port.
+    pub port: NonZeroU16,
+    /// Signed HTTPS record priority.
+    pub priority: u16,
+    /// Compatible HTTP protocols in client preference order.
+    pub protocols: Vec<HttpProtocol>,
+}
+
+/// ICANN route in the relay summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IcannEndpoint {
+    /// Signed HTTPS hostname.
+    pub hostname: String,
+    /// Address hints advertised by this hostname's HTTPS record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub address_hints: Vec<IpAddr>,
+    /// Effective connection port.
+    pub port: NonZeroU16,
+    /// Signed HTTPS record priority.
+    pub priority: u16,
+    /// Compatible HTTP protocols in client preference order.
+    pub protocols: Vec<HttpProtocol>,
+}
+
 /// Serializable snapshot of a relay's resolution result.
 /// The local monotonic deadline in [`Resolution`] cannot be sent across hosts.
 /// This summary is informational; it does not authenticate routes or TLS keys.
@@ -59,8 +92,11 @@ pub struct BundleResolution {
     pub tls_public_key: String,
     /// Original URL port, independent of candidate connection ports.
     pub url_port: u16,
-    /// Endpoint candidates in the resolver's priority order.
-    pub candidates: Vec<EndpointCandidate>,
+    /// Direct TLS candidates in ascending priority order.
+    pub candidates: Vec<DirectEndpoint>,
+    /// Signed HTTPS hostname alternatives, ordered by priority.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icann_endpoints: Vec<IcannEndpoint>,
     /// Absolute expiry in Unix milliseconds, rounded down. Derived using the
     /// relay's wall clock; interpreting it depends on clock agreement.
     pub valid_until_unix_ms: u64,
@@ -71,11 +107,34 @@ impl From<Resolution> for BundleResolution {
         // Sample wall time first so time spent sampling does not extend expiry.
         let wall_now = SystemTime::now();
         let monotonic_now = Instant::now();
+        let mut candidates = Vec::new();
+        let mut icann_endpoints = Vec::new();
+        for candidate in resolution.candidates {
+            match candidate.target {
+                EndpointTarget::DirectTls(addresses) => candidates.push(DirectEndpoint {
+                    addresses,
+                    port: candidate.port,
+                    priority: candidate.priority,
+                    protocols: candidate.protocols,
+                }),
+                EndpointTarget::Icann {
+                    hostname,
+                    address_hints,
+                } => icann_endpoints.push(IcannEndpoint {
+                    hostname,
+                    address_hints,
+                    port: candidate.port,
+                    priority: candidate.priority,
+                    protocols: candidate.protocols,
+                }),
+            }
+        }
         Self {
             service: resolution.service.into(),
             tls_public_key: resolution.tls_public_key.to_z32(),
             url_port: resolution.url_port,
-            candidates: resolution.candidates,
+            candidates,
+            icann_endpoints,
             valid_until_unix_ms: unix_expiry_ms(resolution.expires_at, monotonic_now, wall_now),
         }
     }

@@ -240,6 +240,7 @@ fn async_lookup_can_suspend_then_return_the_same_routes_as_sync_lookup() {
 
     assert_eq!(async_result.service, sync_result.service);
     assert_eq!(async_result.url_port, sync_result.url_port);
+    assert_eq!(async_result.tls_public_key, sync_result.tls_public_key);
     assert_eq!(async_result.candidates, sync_result.candidates);
 }
 

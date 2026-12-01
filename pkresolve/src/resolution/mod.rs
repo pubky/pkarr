@@ -7,4 +7,6 @@ mod traversal;
 mod types;
 
 pub use resolve::{derive_resolution, derive_resolution_async};
-pub use types::{EndpointCandidate, HttpProtocol, Resolution, ResolutionRequest};
+pub use types::{
+    EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
+};

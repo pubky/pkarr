@@ -5,7 +5,7 @@
 use pkarr::Keypair;
 use pkresolve::{
     service_protocol::{BundleResolution, ResolveBundle, BUNDLE_SCHEMA},
-    EndpointCandidate, HttpProtocol, Resolution, ResolutionRequest,
+    EndpointCandidate, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
 };
 use serde_json::{json, Value};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -105,13 +105,13 @@ fn summary_encodes_routes_tls_key_and_expiry() {
     let request: ResolutionRequest = serde_json::from_value(request()).unwrap();
     let resolution = Resolution {
         service: request.service().clone(),
-        tls_public_key: Keypair::from_secret_key(&[2; 32]).public_key(),
         url_port: request.url_port(),
+        tls_public_key: Keypair::from_secret_key(&[2; 32]).public_key(),
         candidates: vec![EndpointCandidate {
-            addresses: vec![
+            target: EndpointTarget::DirectTls(vec![
                 "203.0.113.10".parse().unwrap(),
                 "2001:db8::1".parse().unwrap(),
-            ],
+            ]),
             port: 9443.try_into().unwrap(),
             priority: 1,
             protocols: vec![HttpProtocol::Http2, HttpProtocol::Http11],
@@ -142,4 +142,51 @@ fn summary_encodes_routes_tls_key_and_expiry() {
     );
     let decoded: BundleResolution = serde_json::from_value(json).unwrap();
     assert_eq!(decoded.candidates, summary.candidates);
+}
+
+#[test]
+fn icann_summary_round_trips_with_and_without_address_hints() {
+    let request: ResolutionRequest = serde_json::from_value(request()).unwrap();
+    let endpoint = EndpointCandidate {
+        target: EndpointTarget::Icann {
+            hostname: "homeserver.example".into(),
+            address_hints: vec![
+                "192.0.2.99".parse().unwrap(),
+                "2001:db8::99".parse().unwrap(),
+            ],
+        },
+        port: 9443.try_into().unwrap(),
+        priority: 10,
+        protocols: vec![HttpProtocol::Http11],
+    };
+    let resolution = Resolution {
+        service: request.service().clone(),
+        url_port: request.url_port(),
+        tls_public_key: request.service().public_key().clone(),
+        candidates: vec![endpoint],
+        expires_at: Instant::now() + Duration::from_secs(60),
+    };
+    let summary = BundleResolution::from(resolution);
+    let mut json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(json["candidates"], json!([]));
+    assert_eq!(
+        json["icann_endpoints"],
+        json!([{
+            "hostname": "homeserver.example",
+            "address_hints": ["192.0.2.99", "2001:db8::99"],
+            "port": 9443,
+            "priority": 10,
+            "protocols": ["http/1.1"],
+        }])
+    );
+    let decoded: BundleResolution = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(decoded.icann_endpoints, summary.icann_endpoints);
+
+    json["icann_endpoints"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("address_hints");
+    let legacy: BundleResolution = serde_json::from_value(json.clone()).unwrap();
+    assert!(legacy.icann_endpoints[0].address_hints.is_empty());
+    assert_eq!(serde_json::to_value(legacy).unwrap(), json);
 }
