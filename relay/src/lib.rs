@@ -21,7 +21,7 @@ mod resolve;
 mod response;
 
 use std::{
-    net::{SocketAddr, SocketAddrV4, TcpListener, ToSocketAddrs},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -43,7 +43,11 @@ use url::Url;
 use config::{RelayConfig, CACHE_DIR};
 use dht_service::DhtService;
 use http_server::HttpServer;
+use real_ip::ClientIdentity;
 
+pub use config::ClientIdentityConfig;
+/// IP network used in [`ClientIdentityConfig::HttpHeader::trusted_proxies`].
+pub use ipnet::IpNet;
 pub use quota_config::{RequestCountQuota, TimeUnit};
 pub use rate_limiting::RateLimiterConfig;
 
@@ -57,10 +61,42 @@ pub struct RelayBuilder {
 }
 
 impl RelayBuilder {
+    fn from_config(config: RelayConfig) -> Self {
+        Self {
+            dht: dht_config(&config),
+            config,
+            report_policy: ReportPolicy::mainnet(),
+        }
+    }
+
     /// Set the port for the HTTP endpoint.
     pub fn http_port(&mut self, port: u16) -> &mut Self {
         self.config.http.port = port;
 
+        self
+    }
+
+    /// Set how HTTP requests identify clients for IP-based rate limits.
+    ///
+    /// Defaults to the TCP peer address. Header mode requires a nonempty proxy
+    /// allowlist and exactly one valid client IP header on every request,
+    /// including when rate limiting is disabled. Invalid settings fail at startup.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pkarr_relay::{ClientIdentityConfig, IpNet, Relay};
+    ///
+    /// let proxy: IpNet = "127.0.0.1/32".parse()?;
+    /// let mut builder = Relay::builder();
+    /// builder.client_identity(ClientIdentityConfig::HttpHeader {
+    ///     header: "X-Real-IP".into(),
+    ///     trusted_proxies: vec![proxy],
+    /// });
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn client_identity(&mut self, identity: ClientIdentityConfig) -> &mut Self {
+        self.config.http.client_identity = identity;
         self
     }
 
@@ -135,43 +171,14 @@ impl RelayBuilder {
     /// This method is marked as unsafe because it uses `LmdbCache`, which can lead to
     /// undefined behavior if the lock file is corrupted or improperly handled.
     pub async unsafe fn run(self) -> anyhow::Result<Relay> {
-        unsafe { Relay::run_with_dht(self.config, self.dht, self.report_policy) }.await
-    }
-}
-
-/// A running instance of a Pkarr relay server.
-///
-/// This struct represents a running relay server and provides methods to interact with it,
-/// such as retrieving the server's address or shutting it down.
-pub struct Relay {
-    http_server: HttpServer,
-    relay_address: SocketAddr,
-}
-
-impl Relay {
-    /// Run a Pkarr relay with the provided configuration.
-    ///
-    /// # Safety
-    /// This method is marked as unsafe because it uses `LmdbCache`, which can lead to
-    /// undefined behavior if the lock file is corrupted or improperly handled.
-    ///
-    /// # Arguments
-    /// * `config` - The configuration for the relay.
-    ///
-    /// # Returns
-    /// A `Result` containing the `Relay` instance or an error.
-    async unsafe fn run(config: RelayConfig) -> anyhow::Result<Self> {
-        let dht_config = dht_config(&config);
-
-        unsafe { Self::run_with_dht(config, dht_config, ReportPolicy::mainnet()) }.await
+        unsafe { self.run_with_http_bind(Ipv4Addr::UNSPECIFIED).await }
     }
 
-    async unsafe fn run_with_dht(
-        config: RelayConfig,
-        mut dht_config: DhtConfig,
-        report_policy: ReportPolicy,
-    ) -> anyhow::Result<Self> {
+    async unsafe fn run_with_http_bind(mut self, http_bind_ip: Ipv4Addr) -> anyhow::Result<Relay> {
+        let config = self.config;
         tracing::debug!(?config, "Pkarr server config");
+        let http_limits = http_server::Limits::from(&config.http);
+        let identity = ClientIdentity::from_config(config.http.client_identity)?;
 
         let cache_path = config
             .cache
@@ -185,11 +192,11 @@ impl Relay {
         let cache = Arc::new(LmdbCache::open(&cache_path, config.cache.size)?);
 
         let rate_limiters =
-            build_rate_limiters(config.rate_limiter.as_ref(), &mut dht_config).await?;
+            build_rate_limiters(config.rate_limiter.as_ref(), &mut self.dht).await?;
 
-        let dht_client = DhtClient::build(dht_config)?;
+        let dht_client = DhtClient::build(self.dht)?;
 
-        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], config.http.port)))?;
+        let listener = TcpListener::bind((http_bind_ip, config.http.port))?;
         // Tokio requires a non-blocking listener when converting from std.
         listener.set_nonblocking(true)?;
 
@@ -205,26 +212,30 @@ impl Relay {
             config.cache.maximum_ttl,
             cache,
             dht_client,
-            report_policy,
+            self.report_policy,
             rate_limiters.user_dht,
         );
         let state = AppState { dht };
-        let app = create_app(state, rate_limiters.http, rate_limiters.behind_proxy);
-        let http_server = HttpServer::spawn(listener, app, &config.http)?;
+        let app = create_app(state, rate_limiters.http);
+        let http_server = HttpServer::spawn(listener, app, http_limits, identity)?;
 
         Ok(Relay {
             http_server,
             relay_address,
         })
     }
+}
 
+/// A running instance of a Pkarr relay server.
+pub struct Relay {
+    http_server: HttpServer,
+    relay_address: SocketAddr,
+}
+
+impl Relay {
     /// Create a builder for running a [Relay]
     pub fn builder() -> RelayBuilder {
-        RelayBuilder {
-            config: Default::default(),
-            dht: dht_config(&RelayConfig::default()),
-            report_policy: ReportPolicy::mainnet(),
-        }
+        RelayBuilder::from_config(RelayConfig::default())
     }
 
     /// Run a [Relay] with a configuration file path.
@@ -235,7 +246,8 @@ impl Relay {
     pub async unsafe fn run_with_config_file(
         config_path: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        unsafe { Self::run(RelayConfig::load(config_path).await?) }.await
+        let config = RelayConfig::load(config_path).await?;
+        unsafe { RelayBuilder::from_config(config).run().await }
     }
 
     /// Run an ephemeral Pkarr relay on a random port number for testing purposes.
@@ -247,25 +259,27 @@ impl Relay {
     /// Homeserver uses LMDB, opening which is marked [unsafe](https://docs.rs/heed/latest/heed/struct.EnvOpenOptions.html#safety-1),
     /// because the possible Undefined Behavior (UB) if the lock file is broken.
     pub async fn run_test<T: ToSocketAddrs>(bootstrap: &[T]) -> anyhow::Result<Self> {
-        let config = RelayConfig {
-            http: config::HttpConfig {
-                port: 0,
-                ..Default::default()
-            },
-            rate_limiter: None,
-            ..Default::default()
-        };
-
-        let mut dht_config = dht_config(&config);
-        dht_config.bootstrap = Some(to_socket_address_v4(bootstrap));
-        dht_config.request_timeout = Duration::from_millis(100);
-        dht_config.server_mode = true;
-        dht_config.bind_address = Some(std::net::Ipv4Addr::LOCALHOST);
-
-        Ok(unsafe { Self::run_with_dht(config, dht_config, ReportPolicy::testnet()).await? })
+        Self::run_test_on_port(bootstrap, 0).await
     }
 
-    /// Run a Pkarr relay in a Testnet mode (on port 15411).
+    async fn run_test_on_port<T: ToSocketAddrs>(
+        bootstrap: &[T],
+        http_port: u16,
+    ) -> anyhow::Result<Self> {
+        let mut builder = Self::builder();
+        builder
+            .http_port(http_port)
+            .disable_rate_limiter()
+            .report_policy(ReportPolicy::testnet())
+            .request_timeout(Duration::from_millis(100));
+        builder.dht.bootstrap = Some(to_socket_address_v4(bootstrap));
+        builder.dht.server_mode = true;
+        builder.dht.bind_address = Some(Ipv4Addr::LOCALHOST);
+
+        unsafe { builder.run_with_http_bind(Ipv4Addr::LOCALHOST).await }
+    }
+
+    /// Run a Pkarr testnet relay with HTTP bound to `127.0.0.1:15411`.
     ///
     /// # Safety
     /// Homeserver uses LMDB, opening which is marked [unsafe](https://docs.rs/heed/latest/heed/struct.EnvOpenOptions.html#safety-1),
@@ -279,22 +293,7 @@ impl Relay {
             Box::leak(Box::new(node));
         }
 
-        let config = RelayConfig {
-            http: config::HttpConfig {
-                port: 15411,
-                ..Default::default()
-            },
-            rate_limiter: None,
-            ..Default::default()
-        };
-
-        let mut dht_config = dht_config(&config);
-        dht_config.bootstrap = Some(to_socket_address_v4(&testnet.bootstrap));
-        dht_config.request_timeout = Duration::from_millis(100);
-        dht_config.server_mode = true;
-        dht_config.bind_address = Some(std::net::Ipv4Addr::LOCALHOST);
-
-        Self::run_with_dht(config, dht_config, ReportPolicy::testnet()).await
+        Self::run_test_on_port(&testnet.bootstrap, 15411).await
     }
 
     /// Returns the HTTP socket address of the relay.
@@ -325,7 +324,6 @@ fn dht_config(config: &RelayConfig) -> DhtConfig {
 struct RateLimiters {
     http: Option<rate_limiting::IpRateLimiter>,
     user_dht: Option<rate_limiting::UserDhtRateLimiter>,
-    behind_proxy: bool,
 }
 
 async fn build_rate_limiters(
@@ -336,7 +334,6 @@ async fn build_rate_limiters(
         return Ok(RateLimiters {
             http: None,
             user_dht: None,
-            behind_proxy: false,
         });
     };
 
@@ -346,24 +343,16 @@ async fn build_rate_limiters(
     let user_dht = rate_limiting::UserDhtRateLimiter::new(rate_limiter_config)
         .await
         .map_err(|e| anyhow!("Failed to build UserDhtRateLimiter: {e}"))?;
-    let dht = rate_limiting::DhtRateLimiter::new(rate_limiter_config)
-        .await
+    rate_limiting::DhtRateLimiter::install(dht_config, rate_limiter_config)
         .map_err(|e| anyhow!("Failed to build DhtRateLimiter: {e}"))?;
-
-    dht_config.request_filter = Some(Arc::new(dht));
 
     Ok(RateLimiters {
         http: Some(http),
         user_dht: Some(user_dht),
-        behind_proxy: rate_limiter_config.behind_proxy,
     })
 }
 
-fn create_app(
-    state: AppState,
-    rate_limiter: Option<rate_limiting::IpRateLimiter>,
-    behind_proxy: bool,
-) -> Router {
+fn create_app(state: AppState, rate_limiter: Option<rate_limiting::IpRateLimiter>) -> Router {
     let mut router = Router::new()
         .route(
             "/{key}",
@@ -378,9 +367,7 @@ fn create_app(
         .layer(TraceLayer::new_for_http());
 
     if let Some(rate_limiter) = rate_limiter {
-        router = rate_limiter
-            .layer(router)
-            .layer(real_ip::middleware(behind_proxy));
+        router = rate_limiter.layer(router);
     }
 
     router
@@ -429,6 +416,54 @@ mod tests {
     };
 
     use super::{dht_config, to_socket_address_v4, RateLimiterConfig, Relay, RequestCountQuota};
+
+    #[tokio::test]
+    async fn relay_applies_configured_peer_filter_before_dht_quota() {
+        use std::{net::SocketAddrV4, sync::Arc};
+
+        #[derive(Debug)]
+        struct AllowPeer(SocketAddrV4);
+
+        impl pkarr::dht::RequestFilter for AllowPeer {
+            fn allow_request(&self, from: SocketAddrV4) -> bool {
+                from == self.0
+            }
+        }
+
+        let allowed = "127.0.0.1:10001".parse().unwrap();
+        let denied = "127.0.0.1:10002".parse().unwrap();
+        let mut builder = Relay::builder();
+        builder.dht(|config| {
+            config.request_filter = Some(Arc::new(AllowPeer(allowed)));
+            config
+        });
+        builder.rate_limiter_config(RateLimiterConfig {
+            dht_quota: "1r/h".parse().unwrap(),
+            ..Default::default()
+        });
+
+        super::build_rate_limiters(builder.config.rate_limiter.as_ref(), &mut builder.dht)
+            .await
+            .unwrap();
+        let filter = builder.dht.request_filter.unwrap();
+        assert!(!filter.allow_request(denied));
+        assert!(
+            filter.allow_request(allowed),
+            "denial consumed the shared IP quota"
+        );
+        assert!(!filter.allow_request(allowed));
+    }
+
+    #[tokio::test]
+    async fn run_test_binds_http_to_loopback() {
+        let relay = Relay::run_test::<std::net::SocketAddrV4>(&[])
+            .await
+            .unwrap();
+        let address = relay.relay_address();
+        assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(address.port(), 0);
+        relay.shutdown();
+    }
 
     #[test]
     fn relay_dht_timeout_defaults_when_omitted() {
@@ -560,15 +595,88 @@ public_ip = "203.0.113.10"
         relay.shutdown();
     }
 
+    #[tokio::test]
+    async fn trusted_header_controls_user_dht_rate_limits() {
+        let testnet = mainline::Testnet::builder(2).build().unwrap();
+        let relay = run_rate_limited_relay_with_identity(
+            &testnet,
+            crate::ClientIdentityConfig::HttpHeader {
+                header: "CF-Connecting-IP".into(),
+                trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+            },
+        )
+        .await;
+        let http = reqwest::Client::new();
+        for (ip, expected) in [
+            ("198.51.100.1", StatusCode::NO_CONTENT),
+            ("::ffff:198.51.100.1", StatusCode::TOO_MANY_REQUESTS),
+            ("2001:db8::1", StatusCode::NO_CONTENT),
+            ("2001:db8::1", StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let keypair = Keypair::random();
+            let response = http
+                .put(
+                    relay
+                        .local_url()
+                        .join(&keypair.public_key().to_string())
+                        .unwrap(),
+                )
+                .header("cf-connecting-ip", ip)
+                .body(signed_packet(&keypair).to_relay_payload())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{ip}");
+            let _ = response.bytes().await.unwrap();
+        }
+        relay.shutdown();
+    }
+
+    #[tokio::test]
+    async fn builder_rejects_invalid_identity_before_starting_relay() {
+        for (header, trusted_proxies, invalid_field) in [
+            ("X-Real-IP", vec![], "trusted_proxies"),
+            ("", vec!["127.0.0.1/32"], "header"),
+            ("bad header", vec!["127.0.0.1/32"], "header"),
+            ("bad:header", vec!["127.0.0.1/32"], "header"),
+        ] {
+            let mut builder = Relay::builder();
+            builder.client_identity(crate::ClientIdentityConfig::HttpHeader {
+                header: header.into(),
+                trusted_proxies: trusted_proxies
+                    .into_iter()
+                    .map(|network| network.parse().unwrap())
+                    .collect(),
+            });
+            let result = unsafe { builder.run().await };
+            match result {
+                Err(error) => assert!(error
+                    .to_string()
+                    .contains(&format!("http.client_identity.{invalid_field}"))),
+                Ok(relay) => {
+                    relay.shutdown();
+                    panic!("invalid client identity must fail at startup");
+                }
+            }
+        }
+    }
+
     async fn run_rate_limited_relay(testnet: &mainline::Testnet) -> Relay {
+        run_rate_limited_relay_with_identity(testnet, crate::ClientIdentityConfig::default()).await
+    }
+
+    async fn run_rate_limited_relay_with_identity(
+        testnet: &mainline::Testnet,
+        identity: crate::ClientIdentityConfig,
+    ) -> Relay {
         let storage = std::env::temp_dir().join(format!("pkarr-relay-{}", Timestamp::now()));
         let mut builder = Relay::builder();
         builder
             .cache_size(10)
+            .client_identity(identity)
             .http_port(0)
             .storage(storage)
             .rate_limiter_config(RateLimiterConfig {
-                behind_proxy: false,
                 quota: "60r/s".parse::<RequestCountQuota>().unwrap(),
                 burst: NonZeroU32::new(100),
                 dht_quota: "60r/s".parse::<RequestCountQuota>().unwrap(),

@@ -3,6 +3,31 @@
 
 version: 2
 updates:
+    # Base images in the root Dockerfile
+    - package-ecosystem: "docker"
+      directory: "/"
+      schedule:
+          interval: "weekly"
+          day: "tuesday"
+          time: "08:00"
+      cooldown:
+          default-days: 7
+      commit-message:
+          prefix: "deps"
+      rebase-strategy: "auto"
+      groups:
+          docker-minor-and-patch:
+              patterns:
+                  - "*"
+              update-types:
+                  - "minor"
+                  - "patch"
+          docker-major:
+              patterns:
+                  - "*"
+              update-types:
+                  - "major"
+
     # Cargo dependencies for all workspace members
     - package-ecosystem: "cargo"
       directory: "/"
@@ -18,10 +43,21 @@ updates:
       # Cover both direct and transitive deps
       allow:
         - dependency-type: "all"
+      ignore:
+        - dependency-name: "simple-dns"
       groups:
-          cargo-dependencies:
+          # Cargo classifies 0.x -> 0.(x+1) and 0.0.x patch updates as major.
+          cargo-minor-and-patch:
               patterns:
                   - "*"
+              update-types:
+                  - "minor"
+                  - "patch"
+          cargo-major:
+              patterns:
+                  - "*"
+              update-types:
+                  - "major"
 
     # npm dependencies for JS bindings
     - package-ecosystem: "npm"
@@ -34,9 +70,17 @@ updates:
           prefix: "deps"
       rebase-strategy: "auto"
       groups:
-          npm-dependencies:
+          npm-minor-and-patch:
               patterns:
                   - "*"
+              update-types:
+                  - "minor"
+                  - "patch"
+          npm-major:
+              patterns:
+                  - "*"
+              update-types:
+                  - "major"
 
     # GitHub Actions used by the workflows
     - package-ecosystem: "github-actions"
@@ -51,6 +95,14 @@ updates:
       cooldown:
           default-days: 7
       groups:
-          github-actions:
+          github-actions-minor-and-patch:
               patterns:
                   - "*"
+              update-types:
+                  - "minor"
+                  - "patch"
+          github-actions-major:
+              patterns:
+                  - "*"
+              update-types:
+                  - "major"

@@ -9,6 +9,7 @@ use governor::{
     state::keyed::DashMapStateStore,
     RateLimiter,
 };
+use pkarr::dht::{DhtConfig, RequestFilter};
 use serde::{Deserialize, Serialize};
 use tower_governor::governor::{GovernorConfig, GovernorConfigBuilder};
 use tower_governor::GovernorLayer;
@@ -19,13 +20,6 @@ type IpAddrRateLimiter = RateLimiter<IpAddr, DashMapStateStore<IpAddr>, QuantaCl
 #[serde(deny_unknown_fields)]
 /// Configurations for rate limitng.
 pub struct RateLimiterConfig {
-    /// Enable rate limit based on headers commonly used by reverse proxies.
-    ///
-    /// Uses headers commonly used by reverse proxies to extract the original IP address,
-    /// falling back to the connection's peer IP address.
-    /// <https://docs.rs/tower_governor/latest/tower_governor/key_extractor/struct.SmartIpKeyExtractor.html>
-    pub behind_proxy: bool,
-
     /// HTTP request quota applied per normalized real IP.
     ///
     /// This is always applied before request handling to every HTTP request,
@@ -40,8 +34,8 @@ pub struct RateLimiterConfig {
 
     /// Incoming DHT request quota applied per DHT peer IP.
     ///
-    /// This is enforced by the internal Mainline DHT node before handling
-    /// requests from other DHT peers.
+    /// The Mainline DHT node enforces this quota before handling a request.
+    /// Requests rejected by [`DhtConfig::request_filter`] consume no quota.
     pub dht_quota: RequestCountQuota,
     /// Optional incoming DHT request burst size.
     ///
@@ -71,7 +65,6 @@ impl Default for RateLimiterConfig {
             time_unit: TimeUnit::Second,
         };
         Self {
-            behind_proxy: false,
             quota: default_quota.clone(),
             burst: None,
             dht_quota: default_quota.clone(),
@@ -131,33 +124,37 @@ impl IpAddrLimiter {
         Self { governor_limiter }
     }
 
-    fn is_allowed(&self, ip: &IpAddr) -> bool {
+    fn try_consume_quota(&self, ip: &IpAddr) -> bool {
         self.governor_limiter.check_key(ip).is_ok()
     }
 }
 
-#[derive(Debug, Clone)]
-/// A rate limiter for incoming DHT requests keyed by peer IP.
+/// Applies the configured peer filter before charging the peer's IP quota.
+#[derive(Debug)]
 pub struct DhtRateLimiter {
+    peer_filter: Option<Arc<dyn RequestFilter>>,
     limiter: IpAddrLimiter,
 }
 
 impl DhtRateLimiter {
-    /// Create a [DhtRateLimiter].
-    ///
-    /// This spawns a background task to clean up the rate limiting cache.
-    pub async fn new(config: &RateLimiterConfig) -> Result<Self, String> {
+    /// Wrap the DHT's existing request filter with the configured quota.
+    pub fn install(dht: &mut DhtConfig, config: &RateLimiterConfig) -> Result<(), String> {
         let quota = config.dht_quota.to_governor_quota(config.dht_burst)?;
-
-        Ok(Self {
+        let peer_filter = dht.request_filter.take();
+        dht.request_filter = Some(Arc::new(Self {
+            peer_filter,
             limiter: IpAddrLimiter::new("DHT", quota),
-        })
+        }));
+        Ok(())
     }
 }
 
-impl pkarr::dht::RequestFilter for DhtRateLimiter {
+impl RequestFilter for DhtRateLimiter {
     fn allow_request(&self, from: std::net::SocketAddrV4) -> bool {
-        self.limiter.is_allowed(&IpAddr::from(*from.ip()))
+        match &self.peer_filter {
+            Some(filter) if !filter.allow_request(from) => false,
+            _ => self.limiter.try_consume_quota(&IpAddr::V4(*from.ip())),
+        }
     }
 }
 
@@ -183,7 +180,7 @@ impl UserDhtRateLimiter {
 
     /// Check if the IP is allowed to initiate more DHT operations.
     pub fn is_limited(&self, ip: &IpAddr) -> bool {
-        !self.limiter.is_allowed(ip)
+        !self.limiter.try_consume_quota(ip)
     }
 }
 
@@ -233,24 +230,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dht_limiter_implements_request_filter() {
-        fn assert_request_filter<T: pkarr::dht::RequestFilter>() {}
-        assert_request_filter::<DhtRateLimiter>();
-
+    async fn dht_quota_applies_without_a_peer_filter() {
+        let mut dht = pkarr::dht::DhtConfig::default();
         let config = RateLimiterConfig {
-            dht_quota: "60r/s".parse::<RequestCountQuota>().unwrap(),
-            dht_burst: NonZeroU32::new(1),
+            dht_quota: "1r/h".parse().unwrap(),
             ..Default::default()
         };
+        DhtRateLimiter::install(&mut dht, &config).unwrap();
 
-        DhtRateLimiter::new(&config).await.unwrap();
+        let filter = dht.request_filter.unwrap();
+        let peer = "127.0.0.1:6881".parse().unwrap();
+        assert!(filter.allow_request(peer));
+        assert!(!filter.allow_request(peer));
     }
 
     #[test]
     fn rate_limiter_config_deserializes_new_quota_fields() {
         let config: RateLimiterConfig = toml::from_str(
             r#"
-behind_proxy = false
 quota = "7r/s"
 burst = 13
 dht_quota = "11r/s"
@@ -273,7 +270,6 @@ user_dht_burst = 5
     fn omitted_bursts_default_to_quota_rate() {
         let config: RateLimiterConfig = toml::from_str(
             r#"
-behind_proxy = false
 quota = "7r/s"
 dht_quota = "11r/s"
 user_dht_quota = "3r/m"
@@ -311,7 +307,6 @@ user_dht_quota = "3r/m"
     fn zero_burst_is_rejected() {
         let err = toml::from_str::<RateLimiterConfig>(
             r#"
-behind_proxy = false
 quota = "7r/s"
 burst = 0
 dht_quota = "11r/s"
@@ -324,10 +319,20 @@ user_dht_quota = "3r/m"
     }
 
     #[test]
+    fn legacy_behind_proxy_is_rejected_instead_of_silently_changing_identity() {
+        for value in [false, true] {
+            let config = format!(
+                "behind_proxy = {value}\nquota = '2r/s'\ndht_quota = '2r/s'\nuser_dht_quota = '2r/s'"
+            );
+            let error = toml::from_str::<RateLimiterConfig>(&config).unwrap_err();
+            assert!(error.to_string().contains("unknown field `behind_proxy`"));
+        }
+    }
+
+    #[test]
     fn legacy_rate_limiter_fields_are_rejected() {
         let err = toml::from_str::<RateLimiterConfig>(
             r#"
-behind_proxy = false
 per_second = 7
 burst_size = 13
 "#,

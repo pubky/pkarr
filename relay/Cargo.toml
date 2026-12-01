@@ -1,6 +1,6 @@
 [package]
 name = "pkarr-relay"
-version = "2.1.0"
+version = "3.0.0"
 rust-version = "1.85"
 authors = [
     "Nuh <nuh@nuh.dev>",
@@ -36,6 +36,7 @@ tower-http = { version = "0.7", features = ["cors", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 http = "1"
+ipnet = { version = "2", features = ["serde"] }
 bytes = "1"
 base64 = "0.22"
 pkresolve = { path = "../pkresolve", version = "0.1", features = ["service-protocol"] }
@@ -46,7 +47,7 @@ toml = "1"
 clap = { version = "4", features = ["derive"] }
 httpdate = "1"
 url = "2"
-pkarr = { path = "../pkarr", version = "8.1", default-features = false, features = [
+pkarr = { path = "../pkarr", version = "9.0", default-features = false, features = [
     "dht",
     "lmdb-cache",
 ] }

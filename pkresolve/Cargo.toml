@@ -16,7 +16,7 @@ service-client = ["service-protocol", "dep:base64", "dep:serde_json"]
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
-pkarr = { path = "../pkarr", version = "8.1", default-features = false, features = ["signed_packet"] }
+pkarr = { path = "../pkarr", version = "9", default-features = false, features = ["signed_packet"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = "2"

@@ -1,6 +1,6 @@
 [package]
 name = "pkarr"
-version = "8.1.0"
+version.workspace = true
 rust-version = "1.85"
 authors = [
   "Nuh <nuh@nuh.dev>",
@@ -35,7 +35,7 @@ futures-lite = { version = "2", default-features = false, optional = true, featu
 ] }
 futures-buffered = { version = "0.2", optional = true }
 dyn-clone = { version = "1", optional = true }
-lru = { version = "0.18", default-features = false, optional = true }
+lru = { version = "0.19", default-features = false, optional = true }
 
 #feat: relay dependencies
 sha1_smol = { version = "1", optional = true }
@@ -91,7 +91,7 @@ reqwest = { workspace = true, optional = true }
 anyhow = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 reqwest = { workspace = true }
-rstest = "0.27"
+rstest = "0.28"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 pkarr-relay = { path = "../relay" }
@@ -99,7 +99,7 @@ clap = { version = "4", features = ["derive"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 axum = "0.8"
-axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [target.wasm32-unknown-unknown.dev-dependencies]

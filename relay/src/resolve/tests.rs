@@ -35,7 +35,10 @@ use super::{
     resolution_error,
 };
 use crate::{
-    build_rate_limiters, create_app, dht_service::DhtService, error::Error, real_ip::RealIp,
+    build_rate_limiters, create_app,
+    dht_service::DhtService,
+    error::Error,
+    real_ip::{ClientIdentity, RealIp},
     to_socket_address_v4, AppState, RateLimiterConfig,
 };
 
@@ -74,10 +77,9 @@ impl TestRelay {
                 dht: service.clone(),
             },
             limits.http,
-            limits.behind_proxy,
         );
         Self {
-            app,
+            app: ClientIdentity::Direct.layer(app),
             cache,
             dht,
             service,
