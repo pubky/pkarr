@@ -46,7 +46,7 @@ fn bundle(packets: &[SignedPacket]) -> Vec<u8> {
     )
     .unwrap();
     let provider = HashMap::from([(first.public_key(), Arc::new(first.clone()))]);
-    let resolution = pkresolve::derive_resolution(&request, &provider).unwrap();
+    let resolution = pkresolve::resolve_https_endpoints(&request, &provider).unwrap();
     let packets: Vec<_> = packets
         .iter()
         .map(|packet| STANDARD.encode(packet.serialize()))

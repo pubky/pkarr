@@ -537,7 +537,7 @@ async fn multiple_owners_use_shared_cache_and_produce_one_bundle() {
         network.as_bytes()
     );
 
-    let resolution = pkresolve::derive_resolution_async(&request(&cached_owner), &provider)
+    let resolution = pkresolve::resolve_https_endpoints_async(&request(&cached_owner), &provider)
         .await
         .unwrap();
     let bundle = ResolveBundle {

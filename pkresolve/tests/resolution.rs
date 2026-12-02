@@ -15,8 +15,8 @@ use pkarr::{
     Keypair, SignedPacket, SignedPacketBuilder,
 };
 use pkresolve::{
-    derive_resolution, EndpointCandidate, EndpointFilter, EndpointTarget, Error, HttpProtocol,
-    PublicKey, Resolution, ResolutionRequest, ServiceName,
+    resolve_https_endpoints, EndpointCandidate, EndpointFilter, EndpointTarget, Error,
+    HttpProtocol, PublicKey, Resolution, ResolutionRequest, ServiceName,
 };
 
 const TTL: u32 = 300;
@@ -85,7 +85,7 @@ fn assert_remaining_ttl(resolution: &Resolution, expected_seconds: u64) {
 
 fn resolve(req: &ResolutionRequest, proofs: &[SignedPacket]) -> Result<Resolution, Error> {
     let packets = packet_cache(proofs);
-    derive_resolution(req, &packets)
+    resolve_https_endpoints(req, &packets)
 }
 
 fn tls_owner(port: u16, key: &Keypair) -> String {
@@ -149,7 +149,7 @@ fn all_endpoint_ports_use_destination_key_and_ignore_tls_delegation() {
         vec![provider_packet, alice_packet],
     ] {
         let packets = packet_cache(&proofs);
-        let result = derive_resolution(&request(&alice), &packets).unwrap();
+        let result = resolve_https_endpoints(&request(&alice), &packets).unwrap();
         let candidates = &result.candidates;
         assert_eq!(candidates.len(), 2);
         assert_eq!(candidates[0].port.get(), 443);
@@ -220,11 +220,11 @@ fn record_ttl_controls_reuse_independently_of_publication_age() {
     let alice = key(1);
     let packet = proof(direct_builder(), &alice, 900_000, 5);
     let verified = packet_cache(&[packet]);
-    let result = derive_resolution(&request(&alice), &verified).unwrap();
+    let result = resolve_https_endpoints(&request(&alice), &verified).unwrap();
     assert_remaining_ttl(&result, 295);
     let packet = proof(direct_builder(), &alice, 10, 40);
     let verified = packet_cache(&[packet]);
-    let result = derive_resolution(&request(&alice), &verified).unwrap();
+    let result = resolve_https_endpoints(&request(&alice), &verified).unwrap();
     assert_remaining_ttl(&result, 260);
 }
 
@@ -258,7 +258,7 @@ fn zero_ttl_is_explicitly_deferred() {
     );
     let verified = packet_cache(&[packet]);
     assert!(matches!(
-        derive_resolution(&request(&alice), &verified),
+        resolve_https_endpoints(&request(&alice), &verified),
         Err(Error::Unsupported("zero TTL"))
     ));
 }
@@ -275,7 +275,7 @@ fn long_record_ttls_are_not_capped_by_packet_or_cache_age() {
         1200,
     );
     let packets = packet_cache(&[packet]);
-    let result = derive_resolution(&request(&alice), &packets).unwrap();
+    let result = resolve_https_endpoints(&request(&alice), &packets).unwrap();
     assert_remaining_ttl(&result, 2400);
 
     let expired = proof(direct_builder(), &alice, 900_000, 600);

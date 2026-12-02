@@ -37,8 +37,8 @@ flowchart TD
    The relay uses an `AsyncPacketProvider` for lookups that may need network
    I/O. Both must supply the same packet version for repeated lookups of an
    owner during one traversal. [Provider traits][providers]
-3. **Traversal across packets.** `derive_resolution` and
-   `derive_resolution_async` drive the same loop. It requests the next
+3. **Traversal across packets.** `resolve_https_endpoints` and
+   `resolve_https_endpoints_async` drive the same loop. It requests the next
    owner's packet, checks freshness, and follows aliases. It rejects loops,
    visits at most 32 routing names, and retains the earliest packet expiry.
    [Entry points][drivers] · [Traversal state][traversal]

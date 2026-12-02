@@ -1,12 +1,12 @@
 //! Resolve a locally signed packet synchronously, without network I/O or an executor.
 //!
 //! For async packet sources, implement `AsyncPacketProvider` and call
-//! `derive_resolution_async(&request, &provider).await` instead.
+//! `resolve_https_endpoints_async(&request, &provider).await` instead.
 
 use std::{collections::HashMap, sync::Arc};
 
 use pkarr::{dns::rdata::SVCB, dns::Name, Keypair, SignedPacket};
-use pkresolve::{derive_resolution, EndpointTarget, HttpProtocol, ResolutionRequest};
+use pkresolve::{resolve_https_endpoints, EndpointTarget, HttpProtocol, ResolutionRequest};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let keypair = Keypair::random();
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provider = HashMap::from([(keypair.public_key(), Arc::new(packet))]);
     let request =
         ResolutionRequest::new(keypair.to_z32().parse()?, 443, vec![HttpProtocol::Http11])?;
-    let result = derive_resolution(&request, &provider)?;
+    let result = resolve_https_endpoints(&request, &provider)?;
     for candidate in &result.candidates {
         match &candidate.target {
             EndpointTarget::DirectTls(addresses) => {

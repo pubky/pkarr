@@ -60,11 +60,17 @@ and carries the relay's diagnostic. For HTTP examples, see the
 
 ## Packet providers
 
-Derive Pubky endpoints from a `PacketProvider`, without an HTTP stack or async
-runtime:
+Pass the original HTTPS hostname and effective URL port to the resolver.
+For `https://blog.<key>:8443/`, pass `blog.<key>` and `8443`. The resolver
+looks up `_8443._https.blog.<key>`. For port `443`, it looks up `blog.<key>`.
 
 ```rust
-let resolution = pkresolve::derive_resolution(&request, &provider)?;
+let request = pkresolve::ResolutionRequest::new(
+    format!("blog.{key}").parse()?,
+    8443,
+    vec![pkresolve::HttpProtocol::Http2, pkresolve::HttpProtocol::Http11],
+)?;
+let resolution = pkresolve::resolve_https_endpoints(&request, &provider)?;
 ```
 
 Providers supply valid `Arc<SignedPacket>` values and own validation, caching,
@@ -76,7 +82,7 @@ the asynchronous entry point:
 
 ```rust
 let resolution =
-    pkresolve::derive_resolution_async(&request, &async_provider).await?;
+    pkresolve::resolve_https_endpoints_async(&request, &async_provider).await?;
 ```
 
 Both entry points share routing and freshness checks. The synchronous entry

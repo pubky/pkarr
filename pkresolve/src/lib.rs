@@ -6,9 +6,9 @@
 //! Enable `service-protocol` for shared Serde request and bundle types without
 //! the client cache. `service-client` includes this feature.
 //!
-//! Call [`derive_resolution`] with a
+//! Call [`resolve_https_endpoints`] with a
 //! [`PacketProvider`] backed by PKARR, a local cache, or a response bundle.
-//! For asynchronous packet sources, use [`derive_resolution_async`] with an
+//! For asynchronous packet sources, use [`resolve_https_endpoints_async`] with an
 //! [`AsyncPacketProvider`].
 //! Missing evidence is never a negative answer.
 //! [`Resolution::candidates`] contains compatible routes in signed priority order.
@@ -33,8 +33,8 @@ pub use error::Error;
 pub use pkarr::{PublicKey, SignedPacket};
 pub use provider::{AsyncPacketProvider, PacketProvider};
 pub use resolution::{
-    derive_resolution, derive_resolution_async, EndpointCandidate, EndpointFilter, EndpointTarget,
-    HttpProtocol, Resolution, ResolutionRequest,
+    resolve_https_endpoints, resolve_https_endpoints_async, EndpointCandidate, EndpointFilter,
+    EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
 };
 pub use service_name::ServiceName;
 

@@ -89,7 +89,7 @@ impl ServiceClient {
     /// # Errors
     /// Propagates request encoding and terminal resolution failures.
     pub fn prepare(&self, request: ResolutionRequest) -> Result<Preparation, Error> {
-        match crate::derive_resolution(&request, &self.packets) {
+        match crate::resolve_https_endpoints(&request, &self.packets) {
             Ok(resolution) => Ok(Preparation::Ready(resolution)),
             Err(crate::Error::MissingPacket(_) | crate::Error::ExpiredRecord) => {
                 let body = serde_json::to_string(&request)?;
@@ -124,7 +124,7 @@ impl ServiceClient {
             )));
         }
         let packets = verify_packets(bundle.packets)?;
-        let result = crate::derive_resolution(&bundle_request.request, &packets);
+        let result = crate::resolve_https_endpoints(&bundle_request.request, &packets);
         let resolution = match (result, bundle.error) {
             (Err(crate::Error::MissingPacket(key)), Some(relay)) => {
                 return Err(Error::IncompleteBundle { key, relay });

@@ -32,7 +32,7 @@ pub(crate) async fn resolve(
 
     let result = match timeout(
         RESOLUTION_TIMEOUT,
-        pkresolve::derive_resolution_async(&request, &provider),
+        pkresolve::resolve_https_endpoints_async(&request, &provider),
     )
     .await
     {

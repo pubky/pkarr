@@ -6,7 +6,7 @@ mod routing;
 mod traversal;
 mod types;
 
-pub use resolve::{derive_resolution, derive_resolution_async};
+pub use resolve::{resolve_https_endpoints, resolve_https_endpoints_async};
 pub use types::{
     EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
 };
