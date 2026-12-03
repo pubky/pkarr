@@ -7,11 +7,13 @@
 //! Packets are deserialized and their signatures verified before resolution.
 //! The unsigned `last_seen` metadata is preserved, not authenticated.
 
+mod bundle_packets;
+
 use std::{collections::HashMap, sync::Arc};
 
 use crate::service_protocol::{BundleResolution, RelayDiagnostic, BUNDLE_SCHEMA};
 use crate::{PublicKey, Resolution, ResolutionRequest, SignedPacket};
-use base64::{engine::general_purpose::STANDARD, Engine};
+use bundle_packets::BundlePackets;
 
 /// A response could not be decoded or prove the requested resolution.
 #[derive(Debug, thiserror::Error)]
@@ -35,20 +37,27 @@ pub enum Error {
     /// Each key must occur once in a response.
     #[error("duplicate packet for {0}")]
     DuplicatePacket(String),
-    /// The bundle is incomplete, expired, or cannot resolve the original request.
+    /// Local resolution failed during preparation or replay.
     #[error("bundle resolution failed: {0}")]
     Resolution(#[from] crate::Error),
-    /// Replay reached an owner whose packet the relay did not supply.
-    #[error("incomplete bundle: missing packet for {key} (relay reported HTTP {}: {})", relay.status, relay.message)]
+    /// Replay requires an owner packet missing from a success or error bundle.
+    #[error("incomplete bundle: missing packet for {key}{}", relay_diagnostic_suffix(.relay.as_ref()))]
     IncompleteBundle {
         /// Next owner required by local traversal of the original request.
         key: Box<PublicKey>,
-        /// Unauthenticated explanation from the relay.
-        relay: RelayDiagnostic,
+        /// Unauthenticated explanation supplied with an error bundle.
+        relay: Option<RelayDiagnostic>,
     },
     /// Local replay succeeded despite the relay reporting a failure.
     #[error("error bundle resolves successfully (relay reported HTTP {}: {})", .0.status, .0.message)]
     ConflictingOutcome(RelayDiagnostic),
+}
+
+fn relay_diagnostic_suffix(relay: Option<&RelayDiagnostic>) -> String {
+    match relay {
+        Some(relay) => format!(" (relay reported HTTP {}: {})", relay.status, relay.message),
+        None => String::new(),
+    }
 }
 
 /// Result of checking the local cache for an original request.
@@ -92,7 +101,7 @@ impl ServiceClient {
         match crate::resolve_https_endpoints(&request, &self.packets) {
             Ok(resolution) => Ok(Preparation::Ready(resolution)),
             Err(crate::Error::MissingPacket(_) | crate::Error::ExpiredRecord) => {
-                let body = serde_json::to_string(&request)?;
+                let body = serde_json::to_string(request.relay_request())?;
                 Ok(Preparation::Fetch(BundleRequest { request, body }))
             }
             Err(error) => Err(error.into()),
@@ -100,15 +109,19 @@ impl ServiceClient {
     }
 
     /// Verify and replay a success or error bundle for its retained request.
-    /// Only a successfully replayed success bundle populates the cache.
+    /// On success, cache only the owner packets consulted during replay.
     /// Native `last_seen` values are preserved. Replay uses only the supplied
     /// packets and performs no I/O.
     ///
+    /// Successful bundles update the cache in acceptance order. A delayed
+    /// bundle with an older packet for the same key can return an older route
+    /// and replace the newer packet used by subsequent [`Self::prepare`] calls.
+    ///
     /// # Errors
-    /// Returns local resolution errors. If an error bundle is missing a
-    /// required packet, [`Error::IncompleteBundle`] also carries the relay's
-    /// diagnostic. A locally successful replay of an error bundle conflicts
-    /// with the reported outcome.
+    /// A missing owner packet yields [`Error::IncompleteBundle`], with the
+    /// relay diagnostic when supplied. Other resolution errors propagate.
+    /// A locally successful replay of an error bundle conflicts with the
+    /// reported outcome.
     pub fn accept_bundle(
         &mut self,
         bundle_request: BundleRequest,
@@ -125,17 +138,17 @@ impl ServiceClient {
                 "expected exactly one of resolution or error",
             )));
         }
-        let packets = verify_packets(bundle.packets)?;
+        let packets = BundlePackets::verify(bundle.packets)?;
         let result = crate::resolve_https_endpoints(&bundle_request.request, &packets);
         let resolution = match (result, bundle.error) {
-            (Err(crate::Error::MissingPacket(key)), Some(relay)) => {
+            (Err(crate::Error::MissingPacket(key)), relay) => {
                 return Err(Error::IncompleteBundle { key, relay });
             }
             (Err(error), _) => return Err(error.into()),
             (Ok(_), Some(relay)) => return Err(Error::ConflictingOutcome(relay)),
             (Ok(resolution), None) => resolution,
         };
-        self.packets.extend(packets);
+        self.packets.extend(packets.into_used());
         Ok(resolution)
     }
 }
@@ -150,22 +163,6 @@ struct IncomingBundle {
     packets: Vec<String>,
     resolution: Option<BundleResolution>,
     error: Option<RelayDiagnostic>,
-}
-
-fn verify_packets(
-    encoded_packets: Vec<String>,
-) -> Result<HashMap<PublicKey, Arc<SignedPacket>>, Error> {
-    let mut packets = HashMap::with_capacity(encoded_packets.len());
-    for encoded in encoded_packets {
-        let bytes = STANDARD.decode(encoded)?;
-        let packet = SignedPacket::deserialize(&bytes)?;
-        packet.verify_signature()?;
-        let key = packet.public_key();
-        if packets.insert(key.clone(), Arc::new(packet)).is_some() {
-            return Err(Error::DuplicatePacket(key.to_string()));
-        }
-    }
-    Ok(packets)
 }
 
 #[cfg(test)]

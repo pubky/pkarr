@@ -4,15 +4,19 @@
 
 use pkarr::Keypair;
 use pkresolve::{
-    service_protocol::{BundleResolution, ResolveBundle, BUNDLE_SCHEMA},
-    EndpointCandidate, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
+    service_protocol::{BundleResolution, ResolveBundle, ResolveRequest, BUNDLE_SCHEMA},
+    EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
 };
 use serde_json::{json, Value};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-fn request() -> Value {
+fn service_name() -> String {
+    format!("app.{}", Keypair::from_secret_key(&[1; 32]).to_z32())
+}
+
+fn request_json() -> Value {
     json!({
-        "service": format!("app.{}", Keypair::from_secret_key(&[1; 32]).to_z32()),
+        "service": service_name(),
         "url_port": 8443,
         "supported_alpn": ["h2", "http/1.1"],
     })
@@ -20,34 +24,22 @@ fn request() -> Value {
 
 #[test]
 fn validation_preserves_protocol_order_and_normalizes_service() {
-    let original = request();
+    let original = request_json();
     let mut input = original.clone();
-    input["service"] = json!(format!(
-        "{}.",
-        original["service"].as_str().unwrap().to_ascii_uppercase()
-    ));
+    input["service"] = json!(format!("{}.", service_name().to_ascii_uppercase()));
     input["supported_alpn"] = json!(["h2", "http/1.1", "h2"]);
-    let validated: ResolutionRequest = serde_json::from_value(input).unwrap();
+    let wire: ResolveRequest = serde_json::from_value(input).unwrap();
+    assert_eq!(serde_json::to_value(&wire).unwrap(), original);
+    let validated = ResolutionRequest::from(wire);
+    assert_eq!(validated.endpoint_filter(), EndpointFilter::All);
     assert_eq!(
         validated.supported_protocols(),
         &[HttpProtocol::Http2, HttpProtocol::Http11]
     );
-    assert_eq!(serde_json::to_value(&validated).unwrap(), original);
-    let constructed = ResolutionRequest::new(
-        validated.service().clone(),
-        validated.url_port(),
-        vec![
-            HttpProtocol::Http2,
-            HttpProtocol::Http11,
-            HttpProtocol::Http2,
-        ],
-    )
-    .unwrap();
     assert_eq!(
-        constructed.supported_protocols(),
-        validated.supported_protocols()
+        serde_json::to_value(ResolveRequest::from(&validated)).unwrap(),
+        original
     );
-    assert_eq!(serde_json::to_value(constructed).unwrap(), original);
 }
 
 #[test]
@@ -60,21 +52,21 @@ fn deserialization_rejects_invalid_requests() {
         ("supported_alpn", json!([])),
         ("supported_alpn", json!(["h3"])),
     ] {
-        let mut invalid = request();
+        let mut invalid = request_json();
         invalid[field] = value;
-        assert!(serde_json::from_value::<ResolutionRequest>(invalid).is_err());
+        assert!(serde_json::from_value::<ResolveRequest>(invalid).is_err());
     }
 
-    let mut unknown = request();
-    unknown["unknown"] = json!(true);
-    assert!(serde_json::from_value::<ResolutionRequest>(unknown).is_err());
+    let mut unknown = request_json();
+    unknown["endpoint_filter"] = json!("icann_only");
+    assert!(serde_json::from_value::<ResolveRequest>(unknown).is_err());
     for field in ["service", "url_port", "supported_alpn"] {
-        let mut missing = request();
+        let mut missing = request_json();
         missing.as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<ResolutionRequest>(missing).is_err());
-        let mut wrong_type = request();
+        assert!(serde_json::from_value::<ResolveRequest>(missing).is_err());
+        let mut wrong_type = request_json();
         wrong_type[field] = json!(false);
-        assert!(serde_json::from_value::<ResolutionRequest>(wrong_type).is_err());
+        assert!(serde_json::from_value::<ResolveRequest>(wrong_type).is_err());
     }
 }
 
@@ -84,7 +76,7 @@ fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
         "schema": 2,
         "packets": ["first", "second"],
         "resolution": {
-            "service": request()["service"],
+            "service": service_name(),
             "tls_public_key": Keypair::from_secret_key(&[1; 32]).to_z32(),
             "url_port": 8443,
             "candidates": [],
@@ -102,10 +94,9 @@ fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
 
 #[test]
 fn summary_encodes_routes_tls_key_and_expiry() {
-    let request: ResolutionRequest = serde_json::from_value(request()).unwrap();
     let resolution = Resolution {
-        service: request.service().clone(),
-        url_port: request.url_port(),
+        service: service_name().parse().unwrap(),
+        url_port: 8443,
         tls_public_key: Keypair::from_secret_key(&[2; 32]).public_key(),
         candidates: vec![EndpointCandidate {
             target: EndpointTarget::DirectTls(vec![
@@ -128,7 +119,7 @@ fn summary_encodes_routes_tls_key_and_expiry() {
     assert_eq!(
         json,
         json!({
-            "service": request.service().as_str(),
+            "service": service_name(),
             "tls_public_key": Keypair::from_secret_key(&[2; 32]).to_z32(),
             "url_port": 8443,
             "candidates": [{
@@ -147,7 +138,7 @@ fn summary_encodes_routes_tls_key_and_expiry() {
 
 #[test]
 fn icann_summary_round_trips_with_and_without_address_hints() {
-    let request: ResolutionRequest = serde_json::from_value(request()).unwrap();
+    let key = Keypair::from_secret_key(&[1; 32]);
     let endpoint = EndpointCandidate {
         target: EndpointTarget::Icann {
             hostname: "homeserver.example".into(),
@@ -161,9 +152,9 @@ fn icann_summary_round_trips_with_and_without_address_hints() {
         protocols: vec![HttpProtocol::Http11],
     };
     let resolution = Resolution {
-        service: request.service().clone(),
-        url_port: request.url_port(),
-        tls_public_key: request.service().public_key().clone(),
+        service: key.to_z32().parse().unwrap(),
+        url_port: 8443,
+        tls_public_key: key.public_key(),
         candidates: vec![endpoint],
         expires_at: Instant::now() + Duration::from_secs(60),
     };

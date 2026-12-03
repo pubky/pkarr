@@ -36,7 +36,7 @@ mod service_name;
 pub mod service_protocol;
 
 pub use error::Error;
-pub use pkarr::{PublicKey, SignedPacket};
+pub use pkarr::{dns, PublicKey, SignedPacket};
 pub use provider::{AsyncPacketProvider, PacketProvider};
 pub use resolution::{
     resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,

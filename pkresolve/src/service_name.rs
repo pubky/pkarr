@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use crate::{Error, PublicKey};
+use pkarr::dns::Name;
 
 /// An exact service name in a Pubky key's namespace.
 ///
@@ -8,18 +9,9 @@ use crate::{Error, PublicKey};
 /// Unicode, empty labels, and noncanonical key encodings are rejected.
 /// Underscores are allowed for names such as `_pubky.<key>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "service-protocol", derive(serde::Deserialize))]
-#[cfg_attr(feature = "service-protocol", serde(try_from = "String"))]
 pub struct ServiceName {
     name: String,
     key: PublicKey,
-}
-
-#[cfg(feature = "service-protocol")]
-impl serde::Serialize for ServiceName {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
 }
 
 impl From<ServiceName> for String {
@@ -47,6 +39,16 @@ impl ServiceName {
     /// The normalized DNS name, without a trailing root dot.
     pub fn as_str(&self) -> &str {
         &self.name
+    }
+
+    /// Match an exact DNS owner or target, ignoring ASCII case within each label.
+    pub fn matches_dns_name(&self, name: &Name<'_>) -> bool {
+        let wire = name.iter();
+        let expected = self.name.split('.');
+        wire.len() == expected.clone().count()
+            && wire
+                .zip(expected)
+                .all(|(label, expected)| label.as_ref().eq_ignore_ascii_case(expected.as_bytes()))
     }
 
     /// The key whose packet may authorize records under this name.

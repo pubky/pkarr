@@ -1,9 +1,10 @@
 # Resolve Pubky services through a relay
 
-`POST /v1/resolve` returns a packet bundle for a Pubky service. It uses
-the workspace's [pkresolve crate](../pkresolve/README.md) and matches its
-`ServiceClient` wire format. Both serialize `pkresolve::ResolutionRequest`
-directly. The shared response types are `ResolveBundle` for success and
+`POST /v1/resolve` returns a packet bundle for a Pubky service. The relay and
+`ServiceClient` use the [pkresolve crate](../pkresolve/README.md) and its
+`service_protocol::ResolveRequest` wire type. The relay resolves all compatible
+endpoint types. The client applies its own endpoint filter when it replays the
+signed packets. The response is a `ResolveBundle` on success or a
 `ResolveErrorBundle` for failures that carry packets.
 
 ## Request
@@ -81,8 +82,9 @@ Use `ServiceClient::prepare` to construct the request and retain the returned
 `BundleRequest`. For a JSON bundle, pass it and the response bytes to
 `ServiceClient::accept_bundle`, including on a non-success HTTP status. The
 client verifies every packet signature and replays the original request using
-only the bundled packets. It derives its own routes and expiry. The host
-still authenticates the TLS peer when it connects.
+only the bundled packets. It derives its own routes and expiry. After a
+successful replay, it caches the owner packets used for that request. The
+host authenticates the TLS peer when it connects.
 
 ## Supported behavior
 
@@ -153,10 +155,11 @@ times out fetching its target returns HTTP 504 with this body.
 An error bundle includes each packet obtained before the failure and uses
 `error` in place of `resolution`. If replay reaches a signed record that
 disables the service, the client returns its own `ServiceUnavailable` error.
-If replay needs another packet, `IncompleteBundle` identifies its owner and
-carries the relay's diagnostic. The signed alias establishes which owner to
-look up next. Only the relay reports the timeout. The unsigned `last_seen`
-observation and the client's clock also affect expiry checks.
+If replay needs another packet, `IncompleteBundle` identifies its owner for
+either bundle type. Its `relay` field contains the diagnostic for an error
+bundle and is `None` for a success bundle. The signed alias establishes which
+owner to look up next. Only the relay reports the timeout. The unsigned
+`last_seen` observation and the client's clock also affect expiry checks.
 
 Failed bundles leave the client cache unchanged. If the relay obtains no
 packets, the response uses the ordinary HTTP error body, which may be empty.

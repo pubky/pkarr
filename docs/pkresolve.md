@@ -70,7 +70,7 @@ include the earliest signed packet expiry. [SVCB lookup][svcb]
   Its `prepare()` method tries the local packet cache. If a packet is missing
   or expired, the host sends the prepared HTTP request. Its `accept_bundle()`
   method verifies the packets and replays the original request using only
-  those packets. A successful resolution populates the cache.
+  those packets. On success it caches each owner packet used by replay.
   [Client implementation][client]
 
 ## Follow one alias

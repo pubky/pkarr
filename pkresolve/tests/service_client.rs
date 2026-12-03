@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use pkarr::{dns::rdata::SVCB, Keypair, SignedPacket};
 use pkresolve::{
     service_client::{Error, Preparation},
-    service_protocol::{ResolveBundle, BUNDLE_SCHEMA},
+    service_protocol::{ResolveBundle, ResolveRequest, BUNDLE_SCHEMA},
     HttpProtocol, ResolutionRequest, ServiceClient,
 };
 use serde_json::json;
@@ -45,7 +45,10 @@ fn bundle(packets: &[SignedPacket]) -> Vec<u8> {
         vec![HttpProtocol::Http2, HttpProtocol::Http11],
     )
     .unwrap();
-    let provider = HashMap::from([(first.public_key(), Arc::new(first.clone()))]);
+    let provider: HashMap<_, _> = packets
+        .iter()
+        .map(|packet| (packet.public_key(), Arc::new(packet.clone())))
+        .collect();
     let resolution = pkresolve::resolve_https_endpoints(&request, &provider).unwrap();
     let packets: Vec<_> = packets
         .iter()
@@ -76,7 +79,9 @@ fn service_request_preserves_scope_port_and_protocol_preferences() {
         })
     );
 
-    let validated: ResolutionRequest = serde_json::from_str(fetch.body()).unwrap();
+    let validated: ResolutionRequest = serde_json::from_str::<ResolveRequest>(fetch.body())
+        .unwrap()
+        .into();
     assert_eq!(validated.service(), original.service());
     assert_eq!(validated.url_port(), original.url_port());
     assert_eq!(
@@ -203,7 +208,7 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
     response["packets"] = json!([]);
     assert!(matches!(
         client.accept_bundle(fetch, &serde_json::to_vec(&response).unwrap()),
-        Err(Error::Resolution(pkresolve::Error::MissingPacket(_)))
+        Err(Error::IncompleteBundle { key: missing, relay: None }) if *missing == key.public_key()
     ));
 }
 
@@ -243,11 +248,50 @@ fn bundle_for_another_service_does_not_satisfy_or_populate_the_cache() {
     let response = bundle(&[packet(&bob, "203.0.113.20")]);
     assert!(matches!(
         client.accept_bundle(fetch, &response),
-        Err(Error::Resolution(pkresolve::Error::MissingPacket(key)))
+        Err(Error::IncompleteBundle { key, relay: None })
             if *key == alice.public_key()
     ));
     assert!(matches!(
         client.prepare(request(&bob)).unwrap(),
+        Preparation::Fetch(_)
+    ));
+}
+
+#[test]
+fn successful_replay_caches_the_alias_chain_and_skips_unrelated_packets() {
+    let origin = Keypair::from_secret_key(&[1; 32]);
+    let delegate = Keypair::from_secret_key(&[2; 32]);
+    let unrelated = Keypair::from_secret_key(&[3; 32]);
+    let delegate_name = format!("_8443._https.app.{}", delegate.to_z32());
+    let alias = SignedPacket::builder()
+        .https(
+            "_8443._https.app".try_into().unwrap(),
+            SVCB::new(0, delegate_name.as_str().try_into().unwrap()),
+            300,
+        )
+        .sign(&origin)
+        .unwrap();
+    let response = bundle(&[
+        alias,
+        packet(&unrelated, "203.0.113.20"),
+        packet(&delegate, "203.0.113.10"),
+    ]);
+
+    let mut client = ServiceClient::default();
+    let Preparation::Fetch(fetch) = client.prepare(request(&origin)).unwrap() else {
+        panic!("expected an initial fetch");
+    };
+    let resolution = client.accept_bundle(fetch, &response).unwrap();
+    assert_eq!(resolution.tls_public_key, delegate.public_key());
+
+    for owner in [&origin, &delegate] {
+        assert!(matches!(
+            client.prepare(request(owner)).unwrap(),
+            Preparation::Ready(_)
+        ));
+    }
+    assert!(matches!(
+        client.prepare(request(&unrelated)).unwrap(),
         Preparation::Fetch(_)
     ));
 }

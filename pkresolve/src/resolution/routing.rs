@@ -10,9 +10,8 @@ use pkarr::dns::{
 use crate::{Error, PublicKey, ServiceName, SignedPacket};
 
 use super::{
-    binding_records::{records_at, same_name},
-    https_records::https_services,
-    EndpointCandidate, EndpointTarget, ResolutionRequest,
+    binding_records::records_at, https_records::https_services, EndpointCandidate, EndpointTarget,
+    ResolutionRequest,
 };
 
 pub(super) fn https_candidates(
@@ -76,7 +75,7 @@ fn endpoint_target(
     owner_addresses: &[IpAddr],
 ) -> Option<EndpointTarget> {
     let hints = address_hints(service);
-    if service.target.iter().next().is_none() || same_name(&service.target, owner.as_str()) {
+    if service.target.iter().next().is_none() || owner.matches_dns_name(&service.target) {
         let addresses = owner_addresses.iter().copied().chain(hints);
         Some(EndpointTarget::DirectTls(unique_addresses(addresses)))
     } else {

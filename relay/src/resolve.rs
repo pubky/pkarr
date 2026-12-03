@@ -8,9 +8,8 @@ use axum::{
     Extension, Json,
 };
 use http::{header::CACHE_CONTROL, StatusCode};
-use pkresolve::{
-    service_protocol::{RelayDiagnostic, ResolveBundle, ResolveErrorBundle, BUNDLE_SCHEMA},
-    ResolutionRequest,
+use pkresolve::service_protocol::{
+    RelayDiagnostic, ResolveBundle, ResolveErrorBundle, ResolveRequest, BUNDLE_SCHEMA,
 };
 use tokio::time::timeout;
 
@@ -25,9 +24,10 @@ const RESOLUTION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) async fn resolve(
     State(state): State<AppState>,
     real_ip: Option<Extension<RealIp>>,
-    request: Result<Json<ResolutionRequest>, JsonRejection>,
+    request: Result<Json<ResolveRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, Error> {
-    let Json(request) = request?;
+    let Json(wire_request) = request?;
+    let request = wire_request.into();
     let provider = RelayPacketProvider::new(&state.dht, real_ip.map(|extension| extension.0));
 
     let result = match timeout(

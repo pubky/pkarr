@@ -165,7 +165,12 @@ fn service_bindings_follow_only_svcb_aliases_and_preserve_signed_parameters() {
         SignedPacket::builder()
             .https(edge.clone(), binding(0, "."), 900)
             .svcb(edge.clone(), alternate.clone(), 900)
-            .svcb(edge, preferred.clone(), 900),
+            .svcb(edge, preferred.clone(), 900)
+            .address(
+                Name::new("EdGe").unwrap(),
+                "203.0.113.20".parse().unwrap(),
+                900,
+            ),
         &bob,
     );
     let packets = vec![first, second];
@@ -179,9 +184,9 @@ fn service_bindings_follow_only_svcb_aliases_and_preserve_signed_parameters() {
         let ServiceBindingResolution::Bindings(result) = result else {
             panic!("expected signed bindings");
         };
-        assert_eq!(result.owner, owner);
-        assert_eq!(result.bindings, [preferred.clone(), alternate.clone()]);
+        assert_eq!(result.owner(), &owner);
         let mut bindings = result.iter();
+        assert_eq!(bindings.len(), 2);
         let explicit = bindings.next().unwrap();
         assert_eq!(explicit.record(), &preferred);
         assert_eq!(
@@ -190,10 +195,14 @@ fn service_bindings_follow_only_svcb_aliases_and_preserve_signed_parameters() {
         );
         let same_owner = bindings.next().unwrap();
         assert_eq!(same_owner.record(), &alternate);
-        assert_eq!(
-            same_owner.effective_target().unwrap(),
-            ServiceTarget::Pubky(owner.clone())
-        );
+        let ServiceTarget::Pubky(target) = same_owner.effective_target().unwrap() else {
+            panic!("a root target should use the final signed owner");
+        };
+        assert_eq!(&target, result.owner());
+        let packet = &cache[target.public_key()];
+        assert!(packet.all_resource_records().any(|rr| {
+            matches!(&rr.rdata, pkarr::dns::rdata::RData::A(_)) && target.matches_dns_name(&rr.name)
+        }));
         assert!(result.expires_at > before);
         assert!(result.expires_at <= std::time::Instant::now() + Duration::from_secs(60));
     }
@@ -278,8 +287,10 @@ fn service_binding_can_advertise_a_public_dns_endpoint() {
     else {
         panic!("expected a ServiceMode binding");
     };
-    assert_eq!(result.owner, qname);
-    assert_eq!(result.bindings, [endpoint]);
+    assert_eq!(result.owner(), &qname);
+    let mut bindings = result.iter();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings.next().unwrap().record(), &endpoint);
 }
 
 #[test]

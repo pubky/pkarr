@@ -23,21 +23,24 @@ pkresolve = { path = "path/to/pkarr/pkresolve", features = ["service-client"] }
 Call `prepare(request)` to obtain cached endpoints or a `BundleRequest`.
 POST its JSON body to `/v1/resolve`. Pass the retained request and response
 bytes to `accept_bundle()` for both success and error bundles. Handle HTTP
-errors without a bundle in your HTTP stack. Only successful resolution adds
-packets to the cache. Packets retain their original `last_seen`.
+errors without a bundle in your HTTP stack. After successful replay, the
+client caches the owner packets it used with their original `last_seen`.
 
 See the [prototype limits](#status).
 
 ## Shared service protocol
 
-Enable `service-protocol` to serialize and deserialize `ResolutionRequest` and
-`service_protocol::ResolveBundle` with Serde. The `service-client` feature
-enables it automatically; servers can enable it without the client cache.
+Enable `service-protocol` to use the Serde types in
+`pkresolve::service_protocol`. The `service-client` feature enables it
+automatically.
 
-`ResolutionRequest` uses the JSON fields `service`, `url_port`, and
-`supported_alpn`. Deserialization validates the service, port, and ALPN
-preferences and removes duplicate protocols while preserving preference order.
-Invalid parameters, missing fields, and unknown fields are decoding errors.
+Serialize `ResolveRequest::from(&request)` to send a local `ResolutionRequest`
+to a relay. Only the `service`, `url_port`, and `supported_alpn` fields travel
+on the wire. The client keeps the original request and applies its endpoint
+filter during replay. On the relay, deserialize a `ResolveRequest` and convert
+it with `ResolutionRequest::from(wire_request)` to resolve all endpoint types.
+Decoding validates the service, port, and ALPNs, removes duplicate protocols
+in preference order, and rejects missing or unknown fields.
 
 `ResolveBundle` carries the schema version, base64 packet strings, and a
 required `BundleResolution` summary. Create the summary with
@@ -55,7 +58,8 @@ and verify the packet signatures before replay.
 `ServiceClient` verifies signatures and replays the retained request with
 the bundled packets. A signed routing failure returns the locally derived
 error. If a packet is missing, `IncompleteBundle` identifies the next owner
-and carries the relay's diagnostic. For HTTP examples, see the
+in either bundle type. Its `relay` field holds the diagnostic for an error
+bundle and is `None` for a success bundle. For HTTP examples, see the
 [relay protocol](../docs/relay-resolve.md#errors).
 
 ## Packet providers
@@ -141,11 +145,13 @@ Match the returned `ServiceBindingResolution` to decide what to do next.
 - `Bindings` contains the final signed owner and its ServiceMode records in
   ascending priority order. For each binding in `bindings.iter()`, use
   `binding.effective_target()?` to find where to look up A/AAAA records.
-  `ServiceTarget::Pubky(name)` identifies a name in a signed packet and
-  `ServiceTarget::Dns(name)` identifies a DNS query name. A target of `.`
-  uses the exact final record owner, including its service labels.
-  Read the original priority, target, and parameters with `binding.record()`
-  and apply your protocol's port, ALPN, mandatory-key, and authentication rules.
+  For `ServiceTarget::Pubky(name)`, use `name.matches_dns_name(&record.name)`
+  to find address records in the key owner's packet and check their TTLs.
+  `ServiceTarget::Dns(name)` identifies a public DNS query name. A target of
+  `.` uses `bindings.owner()`, including its service labels.
+  Read the original priority, target, and parameters with `binding.record()`.
+  Match parameters using `pkresolve::dns::rdata::SVCParam` and apply your
+  protocol's port, ALPN, mandatory-key, and authentication rules.
 - `DnsAlias { target, expires_at }` delegates the lookup to public DNS. Query
   SVCB at the exact absolute name in `target`, including its service labels.
   For example, an alias to `_pubky.example.org.` calls for an SVCB query at
@@ -171,13 +177,12 @@ public key. It does not authenticate `last_seen`, which remains unsigned relay
 observation metadata used to calculate freshness. A valid signature alone
 does not prove freshness or prevent replay.
 
-Known client cache limitations:
-
-- Expired cached packets can still produce terminal errors, such as
-  `NoCompatibleEndpoint` for an absent scoped service. Those errors do not
-  trigger a fresh bundle fetch and can persist until the packet is replaced.
-- Incoming packet versions are not compared with previously accepted versions.
-  A delayed response can return older routes and overwrite newer cached packets.
+**Out-of-order bundle responses.** Two outstanding fetches can return
+different signed packet versions for the same public key. If the bundle with
+the older packet arrives last and resolves successfully, `accept_bundle()`
+returns the older route and replaces the newer cached packet for that owner.
+Subsequent `prepare()` calls can return that route until the packet expires
+or a later bundle replaces it.
 
 ## Development
 

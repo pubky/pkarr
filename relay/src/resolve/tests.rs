@@ -24,7 +24,7 @@ use pkarr::{
 };
 use pkresolve::{
     service_client::{Error as ClientError, Preparation},
-    service_protocol::{ResolveBundle, ResolveErrorBundle, BUNDLE_SCHEMA},
+    service_protocol::{ResolveBundle, ResolveErrorBundle, ResolveRequest, BUNDLE_SCHEMA},
     AsyncPacketProvider, EndpointFilter, EndpointTarget, HttpProtocol, ResolutionRequest,
     ServiceClient,
 };
@@ -368,21 +368,22 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     )
     .unwrap();
     let mut client = ServiceClient::default();
-    let Preparation::Fetch(fetch) = client
-        .prepare(
-            request
-                .clone()
-                .with_endpoint_filter(EndpointFilter::IcannOnly),
-        )
-        .unwrap()
-    else {
+    let icann_request = request
+        .clone()
+        .with_endpoint_filter(EndpointFilter::IcannOnly);
+    let direct_request = request.with_endpoint_filter(EndpointFilter::DirectOnly);
+    let Preparation::Fetch(icann_fetch) = client.prepare(icann_request).unwrap() else {
         panic!("empty cache should require a bundle");
     };
-    let response = relay.post(fetch.body().to_owned()).await;
+    let Preparation::Fetch(direct_fetch) = client.prepare(direct_request.clone()).unwrap() else {
+        panic!("empty cache should require a bundle");
+    };
+    assert_eq!(icann_fetch.body(), direct_fetch.body());
+    let response = relay.post(icann_fetch.body().to_owned()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let bundle: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
-    let result = client.accept_bundle(fetch, &bytes).unwrap();
+    let result = client.accept_bundle(icann_fetch, &bytes).unwrap();
     assert_eq!(bundle.resolution.candidates.len(), 2);
     assert_eq!(bundle.resolution.candidates[0], result.candidates[0]);
     assert_eq!(result.service.public_key(), &keypair.public_key());
@@ -395,12 +396,11 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
         }
     );
     assert_eq!(result.candidates[0].port.get(), 443);
-    let Preparation::Ready(direct) = client
-        .prepare(request.with_endpoint_filter(EndpointFilter::DirectOnly))
-        .unwrap()
-    else {
+    let direct = client.accept_bundle(direct_fetch, &bytes).unwrap();
+    let Preparation::Ready(cached) = client.prepare(direct_request).unwrap() else {
         panic!("direct endpoints should resolve from the same cached packet");
     };
+    assert_eq!(cached.candidates, direct.candidates);
     assert_eq!(direct.candidates.len(), 1);
     assert_eq!(bundle.resolution.candidates[1], direct.candidates[0]);
     assert_eq!(direct.candidates[0].port.get(), 6287);
@@ -743,7 +743,7 @@ async fn missing_alias_target_returns_partial_evidence_and_relay_diagnostic() {
     client.accept_bundle(target_fetch, &target_bytes).unwrap();
 
     assert!(matches!(client.accept_bundle(fetch, &bytes),
-        Err(ClientError::IncompleteBundle { key, relay }) if *key == target.public_key()
+        Err(ClientError::IncompleteBundle { key, relay: Some(relay) }) if *key == target.public_key()
             && relay.status == 404 && !relay.message.is_empty()
     ));
     assert!(matches!(
@@ -778,7 +778,7 @@ async fn resolution_timeout_returns_the_packets_collected_before_cancellation() 
     let response = super::resolve(
         axum::extract::State(AppState { dht }),
         None,
-        Ok(axum::Json(request(&origin))),
+        Ok(axum::Json(ResolveRequest::from(&request(&origin)))),
     )
     .await
     .unwrap()

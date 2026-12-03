@@ -8,16 +8,14 @@ use std::{
     sync::Arc,
 };
 
-use pkarr::{
+use pkarr::Keypair;
+use pkresolve::{
     dns::{
         rdata::{RData, SVCParam, SVCB},
         Name,
     },
-    Keypair, SignedPacket,
-};
-use pkresolve::{
     resolve_service_bindings, Error as ResolveError, PublicKey, ServiceBinding,
-    ServiceBindingResolution, ServiceTarget,
+    ServiceBindingResolution, ServiceTarget, SignedPacket,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -47,7 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             SVCB::new(5, Name::new(".")?).with_param(SVCParam::Port(6287)),
             300,
         )
-        .address(Name::new("_demo")?, "203.0.113.20".parse()?, 300)
+        .address(Name::new("_Demo")?, "203.0.113.20".parse()?, 300)
         .sign(&operator)?;
 
     // AliasMode can direct the next query to Pkarr or DNS. The root target
@@ -82,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{case} — {qname}");
         match resolve_service_bindings(&qname, &packets) {
             Ok(ServiceBindingResolution::Bindings(result)) => {
-                println!("  Signed bindings at {}", result.owner);
+                println!("  Signed bindings at {}", result.owner());
                 for binding in result.iter() {
                     print_endpoint(binding, &packets)?;
                 }
@@ -126,7 +124,10 @@ fn print_endpoint(
     let packet = packets
         .get(name.public_key())
         .ok_or("missing target packet")?;
-    for record in packet.fresh_resource_records(name.as_str()) {
+    for record in packet.all_resource_records() {
+        if !name.matches_dns_name(&record.name) || record.ttl <= packet.elapsed() {
+            continue;
+        }
         let ip = match &record.rdata {
             RData::A(a) => IpAddr::V4(a.address.into()),
             RData::AAAA(aaaa) => IpAddr::V6(aaaa.address.into()),

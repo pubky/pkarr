@@ -1,8 +1,12 @@
 //! Shared request and response types for the PKResolve JSON service protocol.
 //!
 //! Available with `service-protocol`, also enabled by `service-client`.
-//! [`crate::ResolutionRequest`] supports Serde directly and validates its service,
-//! port, and protocol preferences during deserialization.
+//! [`ResolveRequest`] validates the service, port, and protocol preferences
+//! during deserialization.
+
+mod service_name;
+
+pub use crate::resolution::request::ResolveRequest;
 
 use serde::{Deserialize, Serialize};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

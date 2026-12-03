@@ -52,7 +52,9 @@ pub(super) fn explicit_target(name: &Name<'_>) -> Option<ServiceTarget> {
     }
     let target: ServiceName = name.to_string().parse().ok()?;
     // A literal dot within a wire label must not become a label separator.
-    same_name(name, target.as_str()).then_some(ServiceTarget::Pubky(target))
+    target
+        .matches_dns_name(name)
+        .then_some(ServiceTarget::Pubky(target))
 }
 
 pub(super) fn service_bindings(
@@ -94,17 +96,8 @@ pub(super) fn records_at<'a>(
     // must not cross the requested service's authorization boundary.
     packet
         .all_resource_records()
-        .filter(|record| same_name(&record.name, owner.as_str()))
+        .filter(|record| owner.matches_dns_name(&record.name))
         .collect()
-}
-
-pub(super) fn same_name(name: &Name<'_>, expected: &str) -> bool {
-    let labels = name.iter();
-    let expected = expected.split('.');
-    labels.len() == expected.clone().count()
-        && labels
-            .zip(expected)
-            .all(|(label, expected)| label.as_ref().eq_ignore_ascii_case(expected.as_bytes()))
 }
 
 /// Check parameter dependencies before the caller applies its protocol mapping.
