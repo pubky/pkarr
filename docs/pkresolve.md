@@ -49,10 +49,18 @@ flowchart TD
    order. Each candidate has its own connection port and compatible protocols.
    [Routing rules][routing] · [HTTPS record selection][records]
 
+For generic SVCB discovery, pass the exact record name to
+`resolve_service_bindings` or `resolve_service_bindings_async`. Both follow
+SVCB aliases within Pubky namespaces. They return signed service bindings or
+the exact name for the caller's next SVCB query in public DNS. Both outcomes
+include the earliest signed packet expiry. [SVCB lookup][svcb]
+
+[svcb]: ../pkresolve/README.md#generic-svcb-lookup
+
 ## What the Cargo features add
 
-- **Default build.** Both resolver entry points and both provider traits are
-  available. Use this build when your application supplies the packets.
+- **Default build.** Resolve HTTPS endpoints or SVCB bindings with a
+  synchronous or asynchronous packet provider.
 - **`service-protocol`.** Adds Serde support for the wire format. A
   `ResolveBundle` carries packets and the relay's resolution summary. A
   `ResolveErrorBundle` carries the packets obtained before a failure and the

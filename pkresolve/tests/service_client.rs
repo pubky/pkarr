@@ -159,13 +159,14 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
         "service": other_key.to_z32(),
         "url_port": 1234,
         "candidates": [{
-            "addresses": ["203.0.113.99"],
+            "kind": "direct_tls",
+            "target": ["203.0.113.99"],
             "port": 1234,
             "priority": 0,
             "protocols": ["h2"],
-        }],
-        "icann_endpoints": [{
-            "hostname": "unsigned.example",
+        }, {
+            "kind": "icann",
+            "target": {"hostname": "unsigned.example"},
             "port": 443,
             "priority": 1,
             "protocols": ["http/1.1"],
@@ -210,16 +211,21 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
 fn unsupported_bundle_schema_does_not_populate_the_cache() {
     let key = Keypair::from_secret_key(&[1; 32]);
     let mut client = ServiceClient::default();
-    let Preparation::Fetch(fetch) = client.prepare(request(&key)).unwrap() else {
-        panic!("empty cache should require a bundle");
-    };
-    let mut response: ResolveBundle =
+    let mut response: serde_json::Value =
         serde_json::from_slice(&bundle(&[packet(&key, "203.0.113.10")])).unwrap();
-    response.schema = 99;
-    assert!(matches!(
-        client.accept_bundle(fetch, &serde_json::to_vec(&response).unwrap()),
-        Err(Error::UnsupportedSchema(99))
-    ));
+    response["resolution"]["candidates"] = json!([{
+        "addresses": ["203.0.113.10"], "port": 8443, "priority": 1, "protocols": ["http/1.1"],
+    }]);
+    for schema in [1, 99] {
+        let Preparation::Fetch(fetch) = client.prepare(request(&key)).unwrap() else {
+            panic!("empty cache should require a bundle");
+        };
+        response["schema"] = json!(schema);
+        assert!(matches!(
+            client.accept_bundle(fetch, &serde_json::to_vec(&response).unwrap()),
+            Err(Error::UnsupportedSchema(version)) if version == schema
+        ));
+    }
     assert!(matches!(
         client.prepare(request(&key)).unwrap(),
         Preparation::Fetch(_)

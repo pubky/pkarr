@@ -202,11 +202,7 @@ async fn cached_bundle_round_trips_through_service_client_without_refreshing_obs
     let summary = &bundle.resolution;
     assert_eq!(summary.service, original.service().as_str());
     assert_eq!(summary.url_port, original.url_port());
-    assert_eq!(summary.candidates.len(), 1);
-    assert_eq!(
-        summary.candidates[0].addresses,
-        vec!["203.0.113.10".parse::<IpAddr>().unwrap()]
-    );
+    assert_eq!(summary.candidates, resolution.candidates);
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -350,7 +346,7 @@ async fn absent_packet_and_incompatible_service_are_distinct_failures() {
 async fn one_bundle_serves_icann_and_direct_lookups() {
     let relay = TestRelay::new(None).await;
     let keypair = Keypair::random();
-    let mut direct = SVCB::new(1, ".".try_into().unwrap());
+    let mut direct = SVCB::new(10, ".".try_into().unwrap());
     direct.set_port(6287);
     let address: Ipv4Addr = "34.65.156.171".parse().unwrap();
     direct.set_ipv4hint(&[address.into()]);
@@ -358,7 +354,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
         .https(".".try_into().unwrap(), direct, 3600)
         .https(
             ".".try_into().unwrap(),
-            SVCB::new(10, "homeserver.pubky.app".try_into().unwrap()),
+            SVCB::new(1, "homeserver.pubky.app".try_into().unwrap()),
             3600,
         )
         .address(".".try_into().unwrap(), address.into(), 3600)
@@ -387,16 +383,8 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let bundle: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
     let result = client.accept_bundle(fetch, &bytes).unwrap();
-    assert_eq!(bundle.resolution.candidates.len(), 1);
-    assert_eq!(
-        bundle.resolution.candidates[0].addresses,
-        [IpAddr::V4(address)]
-    );
-    assert_eq!(bundle.resolution.icann_endpoints.len(), 1);
-    assert_eq!(
-        bundle.resolution.icann_endpoints[0].hostname,
-        "homeserver.pubky.app"
-    );
+    assert_eq!(bundle.resolution.candidates.len(), 2);
+    assert_eq!(bundle.resolution.candidates[0], result.candidates[0]);
     assert_eq!(result.service.public_key(), &keypair.public_key());
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(
@@ -414,6 +402,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
         panic!("direct endpoints should resolve from the same cached packet");
     };
     assert_eq!(direct.candidates.len(), 1);
+    assert_eq!(bundle.resolution.candidates[1], direct.candidates[0]);
     assert_eq!(direct.candidates[0].port.get(), 6287);
     assert_eq!(
         direct.candidates[0].target,

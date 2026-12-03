@@ -1,0 +1,128 @@
+//! Resolve generic SVCB records from two locally signed Pkarr packets.
+//! The example uses an illustrative service prefix, `_demo`.
+
+use std::{
+    collections::HashMap,
+    error::Error,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
+
+use pkarr::{
+    dns::{
+        rdata::{RData, SVCParam, SVCB},
+        Name,
+    },
+    Keypair, SignedPacket,
+};
+use pkresolve::{
+    resolve_service_bindings, Error as ResolveError, PublicKey, ServiceBindingResolution,
+    ServiceName,
+};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let operator = Keypair::random();
+    let publisher = Keypair::random();
+    let operator_key = operator.to_z32();
+    let service = format!("_demo.{operator_key}");
+
+    // ServiceMode advertises both targets. Publish the fallback first to show
+    // that resolution returns them in priority order.
+    let service_packet = SignedPacket::builder()
+        .svcb(
+            Name::new("_demo")?,
+            SVCB::new(10, Name::new("backup.example.org")?).with_param(SVCParam::Port(8443)),
+            300,
+        )
+        .svcb(
+            Name::new("_demo")?,
+            SVCB::new(1, Name::new(&operator_key)?).with_param(SVCParam::Port(6287)),
+            300,
+        )
+        // The preferred binding names the bare operator key as its target.
+        .address(Name::new(".")?, "203.0.113.10".parse()?, 300)
+        .sign(&operator)?;
+
+    // AliasMode can direct the next query to Pkarr or DNS. The root target
+    // marks the service as unavailable.
+    let publisher_packet = SignedPacket::builder()
+        .svcb(Name::new("_demo")?, SVCB::new(0, Name::new(&service)?), 60)
+        .svcb(
+            Name::new("_demo.dns")?,
+            SVCB::new(0, Name::new("_demo.example.org")?),
+            60,
+        )
+        .svcb(
+            Name::new("_demo.disabled")?,
+            SVCB::new(0, Name::new(".")?),
+            60,
+        )
+        .sign(&publisher)?;
+
+    let packets = HashMap::from([
+        (operator.public_key(), Arc::new(service_packet)),
+        (publisher.public_key(), Arc::new(publisher_packet)),
+    ]);
+    let publisher_key = publisher.to_z32();
+    for (case, scope, key) in [
+        ("ServiceMode", "_demo", &operator_key),
+        ("Alias to another Pkarr owner", "_demo", &publisher_key),
+        ("Alias to public DNS", "_demo.dns", &publisher_key),
+        ("Disabled service", "_demo.disabled", &publisher_key),
+        ("No SVCB at this name", "_demo.absent", &publisher_key),
+    ] {
+        let qname = format!("{scope}.{key}").parse()?;
+        println!("{case} — {qname}");
+        match resolve_service_bindings(&qname, &packets) {
+            Ok(ServiceBindingResolution::Bindings(result)) => {
+                println!("  Signed bindings at {}", result.owner);
+                for binding in &result.bindings {
+                    print_endpoint(binding, &packets)?;
+                }
+            }
+            Ok(ServiceBindingResolution::DnsAlias { target, .. }) => {
+                println!("  Continue in public DNS with an SVCB query for {target}.");
+            }
+            Err(ResolveError::ServiceUnavailable) => {
+                println!("  The signed alias disables the service.")
+            }
+            Err(ResolveError::NoCompatibleEndpoint) => {
+                println!("  The packet has no SVCB records at {qname}.")
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn print_endpoint(
+    binding: &SVCB<'_>,
+    packets: &HashMap<PublicKey, Arc<SignedPacket>>,
+) -> Result<(), Box<dyn Error>> {
+    // Both endpoints in this example advertise an explicit port (SvcParamKey 3).
+    let Some(SVCParam::Port(port)) = binding.get_param(3) else {
+        return Err("expected an explicit port in the example binding".into());
+    };
+    let target = binding.target.to_string();
+    println!(
+        "  priority={} target={target}. port={port}",
+        binding.priority
+    );
+    let Ok(name) = target.parse::<ServiceName>() else {
+        println!("    Resolve {target}. with public DNS and use port {port}.");
+        return Ok(());
+    };
+
+    let packet = packets
+        .get(name.public_key())
+        .ok_or("missing target packet")?;
+    for record in packet.fresh_resource_records(name.as_str()) {
+        let ip = match &record.rdata {
+            RData::A(a) => IpAddr::V4(a.address.into()),
+            RData::AAAA(aaaa) => IpAddr::V6(aaaa.address.into()),
+            _ => continue,
+        };
+        println!("    Socket address {}", SocketAddr::new(ip, *port));
+    }
+    Ok(())
+}

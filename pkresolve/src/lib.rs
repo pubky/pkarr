@@ -17,8 +17,14 @@
 //! signed hostname. Select either type with [`ResolutionRequest::with_endpoint_filter`].
 //! The caller owns DNS, TLS verification, and connection attempts.
 //!
-//! HTTPS AliasMode follows Pubky names. Public DNS alias targets, routing
-//! CNAMEs, ECH, and HTTP/3 are unsupported.
+//! Use [`resolve_service_bindings`] or [`resolve_service_bindings_async`] to
+//! follow SVCB aliases and inspect signed ServiceMode records at an exact name.
+//! A [`ServiceBindingResolution::DnsAlias`] gives the caller the exact name
+//! for the next SVCB query in public DNS.
+//!
+//! HTTPS endpoint resolution supports AliasMode within Pubky namespaces.
+//! Its unsupported features include public DNS aliases, routing CNAMEs,
+//! ECH, and HTTP/3.
 
 mod error;
 mod provider;
@@ -33,8 +39,9 @@ pub use error::Error;
 pub use pkarr::{PublicKey, SignedPacket};
 pub use provider::{AsyncPacketProvider, PacketProvider};
 pub use resolution::{
-    resolve_https_endpoints, resolve_https_endpoints_async, EndpointCandidate, EndpointFilter,
-    EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
+    resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
+    resolve_service_bindings_async, EndpointCandidate, EndpointFilter, EndpointTarget,
+    HttpProtocol, Resolution, ResolutionRequest, ServiceBindingResolution, ServiceBindings,
 };
 pub use service_name::ServiceName;
 

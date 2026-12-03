@@ -37,6 +37,13 @@ impl TryFrom<String> for ServiceName {
 }
 
 impl ServiceName {
+    /// Recognize a single canonical key label, ignoring DNS case.
+    pub(crate) fn key_from_label(label: &str) -> Option<PublicKey> {
+        let label = label.to_ascii_lowercase();
+        let key: PublicKey = label.parse().ok()?;
+        (key.to_z32() == label).then_some(key)
+    }
+
     /// The normalized DNS name, without a trailing root dot.
     pub fn as_str(&self) -> &str {
         &self.name
@@ -72,12 +79,8 @@ impl FromStr for ServiceName {
             return Err(Error::InvalidServiceName(input.to_owned()));
         }
         let key_label = name.rsplit('.').next().expect("nonempty validated name");
-        let key: PublicKey = key_label
-            .parse()
-            .map_err(|_| Error::InvalidServiceName(input.to_owned()))?;
-        if key.to_z32() != key_label {
-            return Err(Error::InvalidServiceName(input.to_owned()));
-        }
+        let key = Self::key_from_label(key_label)
+            .ok_or_else(|| Error::InvalidServiceName(input.to_owned()))?;
         Ok(Self { name, key })
     }
 }

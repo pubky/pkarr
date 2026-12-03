@@ -1,10 +1,12 @@
 //! Drive the shared traversal with synchronous or asynchronous packet retrieval.
 
-use crate::{AsyncPacketProvider, Error, PacketProvider};
+use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName};
 
 use super::{
-    traversal::{ResolutionStep, ResolutionTraversal},
-    Resolution, ResolutionRequest,
+    binding_records::BindingType,
+    routing::https_record_name,
+    traversal::{lookup, lookup_async},
+    Resolution, ResolutionRequest, ServiceBindingResolution,
 };
 
 /// Resolve HTTPS endpoints for the original service name and URL port.
@@ -23,16 +25,7 @@ pub fn resolve_https_endpoints(
     request: &ResolutionRequest,
     provider: &(impl PacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
-    let mut step = ResolutionTraversal::start(request)?;
-    loop {
-        match step {
-            ResolutionStep::NeedPacket(traversal) => {
-                let packet = provider.get_packet(traversal.packet_key());
-                step = traversal.accept_packet(packet)?;
-            }
-            ResolutionStep::Complete(resolution) => return Ok(resolution),
-        }
-    }
+    lookup(https_record_name(request)?, BindingType::Https, provider)?.https_endpoints(request)
 }
 
 /// Resolve HTTPS endpoints using an asynchronous packet source.
@@ -45,14 +38,35 @@ pub async fn resolve_https_endpoints_async(
     request: &ResolutionRequest,
     provider: &(impl AsyncPacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
-    let mut step = ResolutionTraversal::start(request)?;
-    loop {
-        match step {
-            ResolutionStep::NeedPacket(traversal) => {
-                let packet = provider.get_packet(traversal.packet_key()).await;
-                step = traversal.accept_packet(packet)?;
-            }
-            ResolutionStep::Complete(resolution) => return Ok(resolution),
-        }
-    }
+    lookup_async(https_record_name(request)?, BindingType::Https, provider)
+        .await?
+        .https_endpoints(request)
+}
+
+/// Look up SVCB bindings at an exact name in a Pubky namespace.
+/// Follow SVCB aliases within Pubky namespaces. Return signed ServiceMode
+/// records in ascending priority order or the exact alias target for the
+/// caller to query for SVCB records in public DNS.
+///
+/// # Errors
+/// Returns [`Error::NoCompatibleEndpoint`] for a final owner with no SVCB records.
+/// Rejects missing or expired packets, invalid records, and alias loops.
+pub fn resolve_service_bindings(
+    qname: &ServiceName,
+    provider: &(impl PacketProvider + ?Sized),
+) -> Result<ServiceBindingResolution, Error> {
+    lookup(qname.clone(), BindingType::Svcb, provider)?.service_bindings()
+}
+
+/// Asynchronous counterpart to [`resolve_service_bindings`].
+///
+/// # Errors
+/// Returns the same traversal and provider errors as [`resolve_service_bindings`].
+pub async fn resolve_service_bindings_async(
+    qname: &ServiceName,
+    provider: &(impl AsyncPacketProvider + ?Sized),
+) -> Result<ServiceBindingResolution, Error> {
+    lookup_async(qname.clone(), BindingType::Svcb, provider)
+        .await?
+        .service_bindings()
 }

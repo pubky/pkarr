@@ -10,39 +10,24 @@ use pkarr::dns::{
 use crate::{Error, PublicKey, ServiceName, SignedPacket};
 
 use super::{
-    https_records::{https_alias, https_services},
+    binding_records::{records_at, same_name},
+    https_records::https_services,
     EndpointCandidate, EndpointTarget, ResolutionRequest,
 };
 
-pub(super) enum PacketRouting {
-    Alias(ServiceName),
-    Endpoints(Vec<EndpointCandidate>),
-}
-
-pub(super) fn route_packet(
+pub(super) fn https_candidates(
     request: &ResolutionRequest,
     routing_owner: &ServiceName,
     packet: &SignedPacket,
-) -> Result<PacketRouting, Error> {
-    let records = records(packet, routing_owner.as_str());
-    check_routing_cname(&records)?;
-    if let Some(alias) = https_alias(&records) {
-        if alias.target.iter().next().is_none() {
-            return Err(Error::ServiceUnavailable);
-        }
-        let target =
-            alias.target.to_string().parse().map_err(|_| {
-                Error::Unsupported("HTTPS AliasMode target outside Pubky namespace")
-            })?;
-        return Ok(PacketRouting::Alias(target));
-    }
+) -> Result<Vec<EndpointCandidate>, Error> {
+    let records = records_at(packet, routing_owner);
     let mut candidates = service_candidates(&records, routing_owner, request)?;
     candidates.retain(|candidate| request.endpoint_filter().allows(&candidate.target));
     if candidates.is_empty() {
         return Err(Error::NoCompatibleEndpoint);
     }
     candidates.sort_by_key(|candidate| candidate.priority);
-    Ok(PacketRouting::Endpoints(candidates))
+    Ok(candidates)
 }
 
 /// Validate compatible records before the caller filters by target type.
@@ -133,19 +118,6 @@ fn icann_hostname(target: &Name<'_>) -> Option<String> {
     Some(hostname)
 }
 
-fn check_routing_cname(records: &[&ResourceRecord<'_>]) -> Result<(), Error> {
-    if !records
-        .iter()
-        .any(|record| matches!(record.rdata, RData::CNAME(_)))
-    {
-        return Ok(());
-    }
-    if records.len() != 1 {
-        return Err(Error::InvalidRecord("CNAME with other routing records"));
-    }
-    Err(Error::Unsupported("routing CNAME"))
-}
-
 pub(super) fn https_record_name(request: &ResolutionRequest) -> Result<ServiceName, Error> {
     // HTTPS uses the service name on port 443 and a port-prefixed name otherwise.
     if request.url_port() == 443 {
@@ -153,24 +125,6 @@ pub(super) fn https_record_name(request: &ResolutionRequest) -> Result<ServiceNa
     } else {
         format!("_{}._https.{}", request.url_port(), request.service()).parse()
     }
-}
-
-fn records<'a>(packet: &'a SignedPacket, name: &str) -> Vec<&'a ResourceRecord<'a>> {
-    // Match exact names; SDK relative-name and wildcard lookup conveniences
-    // must not cross the requested service's authorization boundary.
-    packet
-        .all_resource_records()
-        .filter(|record| same_name(&record.name, name))
-        .collect()
-}
-
-fn same_name(name: &Name<'_>, expected: &str) -> bool {
-    let labels = name.iter();
-    let expected = expected.split('.');
-    labels.len() == expected.clone().count()
-        && labels
-            .zip(expected)
-            .all(|(label, expected)| label.as_ref().eq_ignore_ascii_case(expected.as_bytes()))
 }
 
 fn address_records(records: &[&ResourceRecord<'_>]) -> Vec<IpAddr> {

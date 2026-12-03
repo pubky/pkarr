@@ -114,10 +114,12 @@ impl ServiceClient {
         bundle_request: BundleRequest,
         response: &[u8],
     ) -> Result<Resolution, Error> {
-        let bundle: IncomingBundle = serde_json::from_slice(response)?;
-        if bundle.schema != BUNDLE_SCHEMA {
-            return Err(Error::UnsupportedSchema(bundle.schema));
+        // Earlier schemas have a different candidate shape.
+        let BundleHeader { schema } = serde_json::from_slice(response)?;
+        if schema != BUNDLE_SCHEMA {
+            return Err(Error::UnsupportedSchema(schema));
         }
+        let bundle: IncomingBundle = serde_json::from_slice(response)?;
         if bundle.resolution.is_some() == bundle.error.is_some() {
             return Err(Error::Json(serde::de::Error::custom(
                 "expected exactly one of resolution or error",
@@ -139,8 +141,12 @@ impl ServiceClient {
 }
 
 #[derive(serde::Deserialize)]
-struct IncomingBundle {
+struct BundleHeader {
     schema: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct IncomingBundle {
     packets: Vec<String>,
     resolution: Option<BundleResolution>,
     error: Option<RelayDiagnostic>,

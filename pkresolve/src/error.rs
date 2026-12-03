@@ -34,10 +34,10 @@ pub enum Error {
     /// The requested protocol feature is outside this implementation's scope.
     #[error("unsupported resolution feature: {0}")]
     Unsupported(&'static str),
-    /// A signed HTTPS AliasMode record with target root disables the service.
+    /// A signed AliasMode record with target root disables the service.
     #[error("service unavailable")]
     ServiceUnavailable,
-    /// No compatible ServiceMode record was found. No address fallback applies.
+    /// The final name has no SVCB bindings, or no HTTPS endpoint matches the request.
     #[error("no compatible endpoint")]
     NoCompatibleEndpoint,
     /// No compatible service has usable signed addresses or address hints.

@@ -81,7 +81,7 @@ fn deserialization_rejects_invalid_requests() {
 #[test]
 fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
     let original = json!({
-        "schema": 1,
+        "schema": 2,
         "packets": ["first", "second"],
         "resolution": {
             "service": request()["service"],
@@ -132,7 +132,8 @@ fn summary_encodes_routes_tls_key_and_expiry() {
             "tls_public_key": Keypair::from_secret_key(&[2; 32]).to_z32(),
             "url_port": 8443,
             "candidates": [{
-                "addresses": ["203.0.113.10", "2001:db8::1"],
+                "kind": "direct_tls",
+                "target": ["203.0.113.10", "2001:db8::1"],
                 "port": 9443,
                 "priority": 1,
                 "protocols": ["h2", "http/1.1"],
@@ -168,25 +169,29 @@ fn icann_summary_round_trips_with_and_without_address_hints() {
     };
     let summary = BundleResolution::from(resolution);
     let mut json = serde_json::to_value(&summary).unwrap();
-    assert_eq!(json["candidates"], json!([]));
     assert_eq!(
-        json["icann_endpoints"],
+        json["candidates"],
         json!([{
-            "hostname": "homeserver.example",
-            "address_hints": ["192.0.2.99", "2001:db8::99"],
+            "kind": "icann",
+            "target": {
+                "hostname": "homeserver.example",
+                "address_hints": ["192.0.2.99", "2001:db8::99"],
+            },
             "port": 9443,
             "priority": 10,
             "protocols": ["http/1.1"],
         }])
     );
     let decoded: BundleResolution = serde_json::from_value(json.clone()).unwrap();
-    assert_eq!(decoded.icann_endpoints, summary.icann_endpoints);
+    assert_eq!(decoded.candidates, summary.candidates);
 
-    json["icann_endpoints"][0]
+    json["candidates"][0]["target"]
         .as_object_mut()
         .unwrap()
         .remove("address_hints");
-    let legacy: BundleResolution = serde_json::from_value(json.clone()).unwrap();
-    assert!(legacy.icann_endpoints[0].address_hints.is_empty());
-    assert_eq!(serde_json::to_value(legacy).unwrap(), json);
+    let without_hints: BundleResolution = serde_json::from_value(json.clone()).unwrap();
+    assert!(
+        matches!(&without_hints.candidates[0].target, EndpointTarget::Icann { address_hints, .. } if address_hints.is_empty())
+    );
+    assert_eq!(serde_json::to_value(without_hints).unwrap(), json);
 }

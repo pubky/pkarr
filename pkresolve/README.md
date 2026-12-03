@@ -42,11 +42,11 @@ Invalid parameters, missing fields, and unknown fields are decoding errors.
 `ResolveBundle` carries the schema version, base64 packet strings, and a
 required `BundleResolution` summary. Create the summary with
 `BundleResolution::from(resolution)`. It contains the service, URL port,
-delegated TLS public key, endpoint candidates, and `valid_until_unix_ms`, an
-absolute expiry in Unix milliseconds. This expiry uses the relay's wall clock;
-interpreting it depends on clock agreement. Clients derive their own monotonic
-deadline from the bundled packets rather than starting a new lifetime on
-receipt.
+delegated TLS public key, and one priority-ordered list of endpoint candidates.
+In bundle schema 2 each candidate has a `kind` of `direct_tls` or `icann`.
+The `valid_until_unix_ms` field expresses expiry in Unix milliseconds on the
+relay's clock. Clients derive their own monotonic deadline from the packets
+to account for packet age during transport.
 
 `ResolveErrorBundle` carries the same schema and packet encoding. Its
 `error` field contains the relay's HTTP status and diagnostic message.
@@ -122,6 +122,41 @@ Run the mixed ServiceMode example from the repository root:
 
 ```sh
 cargo run -p pkresolve --example resolve_pubky --offline
+```
+
+## Generic SVCB lookup
+
+Use `resolve_service_bindings` with the exact SVCB record name, including any
+prefix defined by the service protocol. Use `resolve_service_bindings_async`
+with an asynchronous packet provider.
+
+```rust
+let qname = format!("_example.{key}").parse()?;
+let result = pkresolve::resolve_service_bindings(&qname, &provider)?;
+```
+
+The resolver follows priority-zero SVCB aliases within Pubky namespaces.
+Match the returned `ServiceBindingResolution` to decide what to do next.
+
+- `Bindings` contains the final signed owner and its ServiceMode records in
+  ascending priority order. Each record retains its target and parameters,
+  including unknown keys. Apply your protocol's port, ALPN, mandatory-key,
+  and authentication rules. A positive-priority record can name a public DNS
+  host as its connection target.
+- `DnsAlias { target, expires_at }` delegates the lookup to public DNS. Query
+  SVCB at the exact absolute name in `target`, including its service labels.
+  For example, an alias to `_pubky.example.org.` calls for an SVCB query at
+  `_pubky.example.org.`. The caller supplies the DNS resolver.
+
+Both outcomes expire at the earliest deadline in the signed packet chain.
+If you cache a subsequent DNS answer, also respect its own TTL. A fresh packet
+with no SVCB records at the final name yields `Error::NoCompatibleEndpoint`.
+
+Run the SVCB examples with locally signed packets to see priority ordering,
+Pkarr and public DNS aliases, and the disabled and missing service cases.
+
+```sh
+cargo run -p pkresolve --example resolve_svcb --offline
 ```
 
 ## Status

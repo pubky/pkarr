@@ -1,62 +1,80 @@
-//! Provider-independent traversal state and completion checks.
+//! Follow signed aliases with either packet provider and enforce chain expiry.
 
 use std::{
     collections::HashSet,
     error::Error as StdError,
+    ops::ControlFlow,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use crate::{Error, PublicKey, ServiceName, SignedPacket};
+use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName, SignedPacket};
 
 use super::{
-    routing::{https_record_name, route_packet, PacketRouting},
-    Resolution, ResolutionRequest,
+    binding_records::{alias_target, service_bindings, AliasTarget, BindingType},
+    routing::https_candidates,
+    Resolution, ResolutionRequest, ServiceBindingResolution, ServiceBindings,
 };
 
 const MAX_ROUTING_NAMES: usize = 32;
 
-/// A traversal either yields ownership of its pending lookup or finishes.
-/// Keeping the continuation in `NeedPacket` prevents supplying another packet
-/// after completion. Drivers only retrieve packets; transitions own policy.
-pub(super) enum ResolutionStep<'a> {
-    NeedPacket(ResolutionTraversal<'a>),
-    Complete(Resolution),
+pub(super) fn lookup(
+    owner: ServiceName,
+    kind: BindingType,
+    provider: &(impl PacketProvider + ?Sized),
+) -> Result<TraversalResult, Error> {
+    let mut traversal = AliasChain::new(owner, kind);
+    loop {
+        let packet = provider.get_packet(traversal.owner.public_key());
+        match traversal.accept_packet(packet)? {
+            ControlFlow::Continue(next) => traversal = next,
+            ControlFlow::Break(result) => return Ok(result),
+        }
+    }
 }
 
-/// Resolution state retained while the driver obtains the routing packet.
-/// Alias hops retain the original request and the earliest evidence deadline.
-pub(super) struct ResolutionTraversal<'a> {
-    request: &'a ResolutionRequest,
-    routing_owner: ServiceName,
+pub(super) async fn lookup_async(
+    owner: ServiceName,
+    kind: BindingType,
+    provider: &(impl AsyncPacketProvider + ?Sized),
+) -> Result<TraversalResult, Error> {
+    let mut traversal = AliasChain::new(owner, kind);
+    loop {
+        let packet = provider.get_packet(traversal.owner.public_key()).await;
+        match traversal.accept_packet(packet)? {
+            ControlFlow::Continue(next) => traversal = next,
+            ControlFlow::Break(result) => return Ok(result),
+        }
+    }
+}
+
+/// The current lookup name, the names already visited, and their shared deadline.
+struct AliasChain {
+    kind: BindingType,
+    owner: ServiceName,
     visited: HashSet<ServiceName>,
     expires_at: Option<Instant>,
 }
 
-impl<'a> ResolutionTraversal<'a> {
-    pub(super) fn start(request: &'a ResolutionRequest) -> Result<ResolutionStep<'a>, Error> {
-        let routing_owner = https_record_name(request)?;
-        Ok(ResolutionStep::NeedPacket(Self {
-            request,
-            visited: HashSet::from([routing_owner.clone()]),
-            routing_owner,
+impl AliasChain {
+    fn new(owner: ServiceName, kind: BindingType) -> Self {
+        Self {
+            kind,
+            visited: HashSet::from([owner.clone()]),
+            owner,
             expires_at: None,
-        }))
+        }
     }
 
-    pub(super) fn packet_key(&self) -> &PublicKey {
-        self.routing_owner.public_key()
-    }
-
-    /// Consume the pending lookup and advance, including missing/error handling.
-    pub(super) fn accept_packet<E>(
-        mut self,
+    /// Continue at a delegated Pubky name or return the final packet or DNS target.
+    fn accept_packet<E>(
+        self,
         packet: Result<Option<Arc<SignedPacket>>, E>,
-    ) -> Result<ResolutionStep<'a>, Error>
+    ) -> Result<ControlFlow<TraversalResult, Self>, Error>
     where
         E: StdError + Send + Sync + 'static,
     {
-        let key = self.packet_key();
+        let key = self.owner.public_key();
         let packet = packet
             .map_err(|source| Error::Provider {
                 key: Box::new(key.clone()),
@@ -69,38 +87,107 @@ impl<'a> ResolutionTraversal<'a> {
         let expires_at = self
             .expires_at
             .map_or(packet_deadline, |previous| previous.min(packet_deadline));
-        if expires_at <= Instant::now() {
-            return Err(Error::ExpiredRecord);
-        }
-        match route_packet(self.request, &self.routing_owner, &packet)? {
-            PacketRouting::Alias(target) => {
-                if self.visited.contains(&target) {
-                    return Err(Error::InvalidRecord("HTTPS alias loop"));
-                }
-                // Bound names as well as packet owners: aliases within one
-                // packet can otherwise bypass the relay's packet budget.
-                if self.visited.len() >= MAX_ROUTING_NAMES {
-                    return Err(Error::InvalidRecord("HTTPS alias chain exceeds 32 names"));
-                }
-                self.visited.insert(target.clone());
-                self.routing_owner = target;
-                self.expires_at = Some(expires_at);
-                Ok(ResolutionStep::NeedPacket(self))
+        fresh_deadline(expires_at)?;
+        let result = match alias_target(&packet, &self.owner, self.kind)? {
+            Some(AliasTarget::Pubky(target)) => {
+                return Ok(ControlFlow::Continue(
+                    self.follow_alias(target, expires_at)?,
+                ));
             }
-            PacketRouting::Endpoints(candidates) => {
-                // Record processing also counts against the evidence deadline.
-                if expires_at <= Instant::now() {
-                    return Err(Error::ExpiredRecord);
-                }
-                Ok(ResolutionStep::Complete(Resolution {
-                    service: self.request.service().clone(),
-                    url_port: self.request.url_port(),
-                    tls_public_key: self.routing_owner.public_key().clone(),
-                    candidates,
-                    expires_at,
-                }))
-            }
+            Some(AliasTarget::Dns(target)) => TraversalResult::DnsAlias { target, expires_at },
+            None => TraversalResult::Packet {
+                owner: self.owner,
+                packet,
+                expires_at,
+            },
+        };
+        Ok(ControlFlow::Break(result))
+    }
+
+    fn follow_alias(mut self, target: ServiceName, expires_at: Instant) -> Result<Self, Error> {
+        if !self.visited.insert(target.clone()) {
+            return Err(Error::InvalidRecord(match self.kind {
+                BindingType::Https => "HTTPS alias loop",
+                BindingType::Svcb => "SVCB alias loop",
+            }));
         }
+        // Each name counts, even when several aliases share a signed packet.
+        if self.visited.len() > MAX_ROUTING_NAMES {
+            return Err(Error::InvalidRecord(match self.kind {
+                BindingType::Https => "HTTPS alias chain exceeds 32 names",
+                BindingType::Svcb => "SVCB alias chain exceeds 32 names",
+            }));
+        }
+        self.owner = target;
+        self.expires_at = Some(expires_at);
+        Ok(self)
+    }
+}
+
+/// Signed evidence for local records or a delegation out of the Pubky namespace.
+pub(super) enum TraversalResult {
+    Packet {
+        owner: ServiceName,
+        packet: Arc<SignedPacket>,
+        expires_at: Instant,
+    },
+    DnsAlias {
+        target: pkarr::dns::Name<'static>,
+        expires_at: Instant,
+    },
+}
+
+impl TraversalResult {
+    pub(super) fn https_endpoints(self, request: &ResolutionRequest) -> Result<Resolution, Error> {
+        let Self::Packet {
+            owner,
+            packet,
+            expires_at,
+        } = self
+        else {
+            return Err(Error::Unsupported(
+                "HTTPS AliasMode target outside Pubky namespace",
+            ));
+        };
+        let candidates = https_candidates(request, &owner, &packet)?;
+        Ok(Resolution {
+            service: request.service().clone(),
+            url_port: request.url_port(),
+            tls_public_key: owner.public_key().clone(),
+            candidates,
+            expires_at: fresh_deadline(expires_at)?,
+        })
+    }
+
+    pub(super) fn service_bindings(self) -> Result<ServiceBindingResolution, Error> {
+        match self {
+            Self::Packet {
+                owner,
+                packet,
+                expires_at,
+            } => {
+                let bindings = service_bindings(&packet, &owner)?;
+                let result = ServiceBindings {
+                    owner,
+                    bindings,
+                    expires_at: fresh_deadline(expires_at)?,
+                };
+                Ok(ServiceBindingResolution::Bindings(Box::new(result)))
+            }
+            Self::DnsAlias { target, expires_at } => Ok(ServiceBindingResolution::DnsAlias {
+                target,
+                expires_at: fresh_deadline(expires_at)?,
+            }),
+        }
+    }
+}
+
+// Processing the final records also counts against the evidence deadline.
+fn fresh_deadline(expires_at: Instant) -> Result<Instant, Error> {
+    if expires_at <= Instant::now() {
+        Err(Error::ExpiredRecord)
+    } else {
+        Ok(expires_at)
     }
 }
 
@@ -126,11 +213,11 @@ fn packet_expires_at(packet: &SignedPacket) -> Result<Instant, Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::Infallible, net::IpAddr};
+    use std::{collections::HashMap, net::IpAddr};
 
     use pkarr::{dns::rdata::SVCB, Keypair};
 
-    use crate::HttpProtocol;
+    use crate::{resolve_https_endpoints, HttpProtocol};
 
     use super::*;
 
@@ -157,18 +244,8 @@ mod tests {
             .sign(&keypair)
             .unwrap();
 
-        let ResolutionStep::NeedPacket(traversal) = ResolutionTraversal::start(&request).unwrap()
-        else {
-            panic!("expected a routing packet request");
-        };
-        assert_eq!(traversal.packet_key(), &keypair.public_key());
-
-        let step = traversal
-            .accept_packet(Ok::<_, Infallible>(Some(Arc::new(packet))))
-            .unwrap();
-        let ResolutionStep::Complete(resolution) = step else {
-            panic!("direct routing should complete after one packet");
-        };
+        let packets = HashMap::from([(keypair.public_key(), Arc::new(packet))]);
+        let resolution = resolve_https_endpoints(&request, &packets).unwrap();
         assert_eq!(&resolution.service, request.service());
         assert_eq!(resolution.url_port, 8443);
         assert_eq!(resolution.candidates.len(), 1);

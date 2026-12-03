@@ -12,10 +12,17 @@ use std::{
 };
 
 use futures_lite::future::{block_on, poll_once};
-use pkarr::{dns::rdata::SVCB, Keypair, SignedPacket, SignedPacketBuilder};
+use pkarr::{
+    dns::{
+        rdata::{SVCParam, SVCB},
+        Name,
+    },
+    Keypair, SignedPacket, SignedPacketBuilder,
+};
 use pkresolve::{
-    resolve_https_endpoints, resolve_https_endpoints_async, AsyncPacketProvider, Error,
-    HttpProtocol, PacketProvider, PublicKey, ResolutionRequest,
+    resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
+    resolve_service_bindings_async, AsyncPacketProvider, Error, HttpProtocol, PacketProvider,
+    PublicKey, ResolutionRequest, ServiceBindingResolution, ServiceName,
 };
 
 fn now() -> SystemTime {
@@ -126,6 +133,182 @@ impl AsyncPacketProvider for TestProvider {
             None => Ok(None),
         }
     }
+}
+
+fn binding(priority: u16, target: &str) -> SVCB<'_> {
+    SVCB::new(priority, Name::new(target).unwrap())
+}
+
+#[test]
+fn service_bindings_follow_only_svcb_aliases_and_preserve_signed_parameters() {
+    let alice = key(1);
+    let bob = key(2);
+    let start: ServiceName = format!("_8443._example.{}", alice.to_z32())
+        .parse()
+        .unwrap();
+    let owner: ServiceName = format!("edge.{}", bob.to_z32()).parse().unwrap();
+    let name = "_8443._example".try_into().unwrap();
+    let first = proof(
+        SignedPacket::builder().svcb(name, binding(0, owner.as_str()), 60),
+        &alice,
+    );
+    // A positive-priority key target is itself a binding. Only aliases are followed.
+    let other_key = key(3).to_z32();
+    let mut preferred = binding(1, other_key.as_str());
+    preferred.set_port(6287);
+    preferred.set_alpn(&["custom".try_into().unwrap()]);
+    preferred.set_mandatory([65400].into_iter());
+    preferred.set_param(SVCParam::Unknown(65400, b"opaque"[..].into()));
+    let alternate = binding(10, ".");
+    let edge = Name::new("edge").unwrap();
+    let second = proof(
+        SignedPacket::builder()
+            .https(edge.clone(), binding(0, "."), 900)
+            .svcb(edge.clone(), alternate.clone(), 900)
+            .svcb(edge, preferred.clone(), 900),
+        &bob,
+    );
+    let packets = vec![first, second];
+    let source = TestProvider::new(&packets);
+    let cache = packet_cache(packets);
+    let before = std::time::Instant::now();
+    for result in [
+        resolve_service_bindings(&start, &cache).unwrap(),
+        block_on(resolve_service_bindings_async(&start, &source)).unwrap(),
+    ] {
+        let ServiceBindingResolution::Bindings(result) = result else {
+            panic!("expected signed bindings");
+        };
+        assert_eq!(result.owner, owner);
+        assert_eq!(result.bindings, [preferred.clone(), alternate.clone()]);
+        assert!(result.expires_at > before);
+        assert!(result.expires_at <= std::time::Instant::now() + Duration::from_secs(60));
+    }
+    assert_eq!(source.requested(), [alice.public_key(), bob.public_key()]);
+}
+
+#[test]
+fn missing_alias_evidence_and_no_svcb_at_the_final_name_are_distinct() {
+    let alice = key(1);
+    let bob = key(2);
+    let target = bob.to_z32();
+    let start = format!("_example.{}", alice.to_z32()).parse().unwrap();
+    let alias = proof(
+        SignedPacket::builder().svcb(
+            "_example".try_into().unwrap(),
+            binding(0, target.as_str()),
+            300,
+        ),
+        &alice,
+    );
+    let mut cache = packet_cache(vec![alias]);
+    assert!(
+        matches!(resolve_service_bindings(&start, &cache), Err(Error::MissingPacket(key)) if *key == bob.public_key())
+    );
+
+    let packet = proof(
+        SignedPacket::builder()
+            .https(".".try_into().unwrap(), binding(1, "."), 300)
+            .svcb("other".try_into().unwrap(), binding(1, "."), 300),
+        &bob,
+    );
+    cache.insert(bob.public_key(), Arc::new(packet));
+    assert!(matches!(
+        resolve_service_bindings(&start, &cache),
+        Err(Error::NoCompatibleEndpoint)
+    ));
+}
+
+#[test]
+fn service_binding_can_advertise_a_public_dns_endpoint() {
+    let owner = key(1);
+    let qname = format!("_pubky.{}", owner.to_z32()).parse().unwrap();
+    let endpoint = binding(1, "homeserver.example").with_param(SVCParam::Port(8443));
+    let packet = proof(
+        SignedPacket::builder().svcb("_pubky".try_into().unwrap(), endpoint.clone(), 300),
+        &owner,
+    );
+    let ServiceBindingResolution::Bindings(result) =
+        resolve_service_bindings(&qname, &packet_cache(vec![packet])).unwrap()
+    else {
+        panic!("expected a ServiceMode binding");
+    };
+    assert_eq!(result.owner, qname);
+    assert_eq!(result.bindings, [endpoint]);
+}
+
+#[test]
+fn dns_alias_returns_the_exact_svcb_query_name_and_signed_chain_deadline() {
+    let alice = key(1);
+    let bob = key(2);
+    let start = format!("_pubky.{}", alice.to_z32()).parse().unwrap();
+    let next = format!("edge.{}", bob.to_z32());
+    let target = Name::new("_custom.Example.org").unwrap();
+    let edge = Name::new("edge").unwrap();
+    let packets = vec![
+        proof(
+            SignedPacket::builder().svcb(
+                "_pubky".try_into().unwrap(),
+                binding(0, next.as_str()),
+                60,
+            ),
+            &alice,
+        ),
+        proof(
+            SignedPacket::builder()
+                .svcb(edge.clone(), binding(1, "."), 900)
+                .svcb(edge, SVCB::new(0, target.clone()), 900),
+            &bob,
+        ),
+    ];
+    let source = TestProvider::new(&packets);
+    let cache = packet_cache(packets);
+    let before = std::time::Instant::now();
+    for result in [
+        resolve_service_bindings(&start, &cache).unwrap(),
+        block_on(resolve_service_bindings_async(&start, &source)).unwrap(),
+    ] {
+        let ServiceBindingResolution::DnsAlias {
+            target: name,
+            expires_at,
+        } = result
+        else {
+            panic!("expected the DNS alias to take precedence over local bindings");
+        };
+        assert_eq!(name, target);
+        assert!(expires_at > before);
+        assert!(expires_at <= std::time::Instant::now() + Duration::from_secs(60));
+    }
+    assert_eq!(source.requested(), [alice.public_key(), bob.public_key()]);
+}
+
+#[test]
+fn svcb_aliases_override_local_service_records() {
+    let alice = key(1);
+    let owner = alice.to_z32();
+    let qname = owner.parse().unwrap();
+    let resolve_alias = |target: &str| {
+        let packet = proof(
+            SignedPacket::builder()
+                .svcb(".".try_into().unwrap(), binding(1, "."), 300)
+                .svcb(
+                    ".".try_into().unwrap(),
+                    SVCB::new(0, Name::new_unchecked(target)),
+                    300,
+                ),
+            &alice,
+        );
+        resolve_service_bindings(&qname, &packet_cache(vec![packet]))
+    };
+    assert!(matches!(resolve_alias("."), Err(Error::ServiceUnavailable)));
+    assert!(matches!(
+        resolve_alias(&owner),
+        Err(Error::InvalidRecord("SVCB alias loop"))
+    ));
+    assert!(matches!(
+        resolve_alias(&format!("-edge.{owner}")),
+        Err(Error::InvalidRecord("invalid Pubky alias target"))
+    ));
 }
 
 #[test]

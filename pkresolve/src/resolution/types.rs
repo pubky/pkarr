@@ -156,6 +156,14 @@ impl ResolutionRequest {
 
 /// How to connect to and authenticate a signed HTTPS endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "service-protocol",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(
+    feature = "service-protocol",
+    serde(tag = "kind", content = "target", rename_all = "snake_case")
+)]
 pub enum EndpointTarget {
     /// Signed addresses and hints. Authenticate with [`Resolution::tls_public_key`]
     /// and use the original service name as SNI.
@@ -165,14 +173,23 @@ pub enum EndpointTarget {
         /// Hostname for the HTTPS request, SNI, and certificate verification.
         hostname: String,
         /// Optional IPv4 and IPv6 hints from this endpoint's HTTPS record.
+        #[cfg_attr(
+            feature = "service-protocol",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
         address_hints: Vec<IpAddr>,
     },
 }
 
 /// One compatible route from a signed HTTPS ServiceMode record.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "service-protocol",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct EndpointCandidate {
     /// Connection destination and required authentication method.
+    #[cfg_attr(feature = "service-protocol", serde(flatten))]
     pub target: EndpointTarget,
     /// Effective connection port from the HTTPS record or the original URL.
     pub port: NonZeroU16,
@@ -180,6 +197,31 @@ pub struct EndpointCandidate {
     pub priority: u16,
     /// Compatible ALPNs in client preference order.
     pub protocols: Vec<HttpProtocol>,
+}
+
+/// ServiceMode SVCB records advertised by the final owner in a signed alias chain.
+#[derive(Clone, Debug)]
+pub struct ServiceBindings {
+    /// Exact final record owner. Its public key identifies the packet signer.
+    pub owner: ServiceName,
+    /// Records in ascending priority order with all advertised parameters.
+    pub bindings: Vec<pkarr::dns::rdata::SVCB<'static>>,
+    /// Earliest expiry across the packets used for this lookup.
+    pub expires_at: Instant,
+}
+
+/// The result of following signed SVCB aliases from a Pubky name.
+#[derive(Clone, Debug)]
+pub enum ServiceBindingResolution {
+    /// The signed packet contains the service bindings.
+    Bindings(Box<ServiceBindings>),
+    /// The signed alias delegates the next SVCB query to public DNS.
+    DnsAlias {
+        /// Absolute query name, including any service labels in the alias.
+        target: pkarr::dns::Name<'static>,
+        /// Earliest expiry of the signed packets authorizing this delegation.
+        expires_at: Instant,
+    },
 }
 
 /// Connection options for an original Pubky service, with a shared reuse deadline.

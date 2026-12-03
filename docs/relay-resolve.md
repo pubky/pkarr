@@ -37,7 +37,7 @@ A successful response has status `200`, content type `application/json`, and
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "packets": ["<base64-encoded native signed packet>"],
   "resolution": {
     "service": "app.<key>",
@@ -45,18 +45,20 @@ A successful response has status `200`, content type `application/json`, and
     "url_port": 443,
     "candidates": [
       {
-        "addresses": ["203.0.113.10"],
+        "kind": "direct_tls",
+        "target": ["203.0.113.10"],
         "port": 443,
         "priority": 1,
         "protocols": ["h2", "http/1.1"]
+      },
+      {
+        "kind": "icann",
+        "target": { "hostname": "homeserver.example" },
+        "port": 443,
+        "priority": 10,
+        "protocols": ["http/1.1"]
       }
     ],
-    "icann_endpoints": [{
-      "hostname": "homeserver.example",
-      "port": 443,
-      "priority": 10,
-      "protocols": ["http/1.1"]
-    }],
     "valid_until_unix_ms": 1792584270000
   }
 }
@@ -98,18 +100,19 @@ reported as `tls_public_key`. Direct routes retain the original HTTP authority a
 Loops and chains longer than 32 names are rejected. Multiple aliases select
 the first in signed packet order so clients can reproduce the resolution. Alias parameters are ignored.
 
-A positive-priority HTTPS record for a DNS hostname supplies an ICANN route.
-The optional `icann_endpoints` list carries those hostnames, their ports,
-priorities, and compatible protocols. An endpoint can include `address_hints`,
-an array of IPv4 and IPv6 strings from its HTTPS record. An absent field means
-the endpoint has no hints. A missing endpoint list means no hostname
-alternatives. A hostname-only result has an empty `candidates` list.
-Each summary list is ordered by priority. On local replay, PKResolve returns
-one priority-ordered list and applies the caller's endpoint filter. The relay
-request body is the same for all filters. A client may try signed hostnames
-after direct connection timeouts. For hostname routes, the HTTPS origin and
-certificate identity use the advertised DNS hostname. The raw key in
-`tls_public_key` applies only to direct connections.
+Schema 2 combines direct TLS and ICANN routes in one `candidates` list.
+Lower priorities come first. Candidates with equal priority retain their
+signed packet order. Schema 1 used separate `candidates` and
+`icann_endpoints` lists. Clients and relays must agree on the bundle schema.
+
+- For `kind: "direct_tls"`, `target` is an array of IP addresses. Connect
+  with the original service as SNI and verify the peer with `tls_public_key`.
+- For `kind: "icann"`, `target.hostname` supplies the DNS hostname for the
+  HTTPS origin and Web PKI verification. Optional `target.address_hints`
+  lists signed IPv4 and IPv6 hints for this hostname.
+
+The relay returns all compatible target kinds. On local replay, the client
+applies its endpoint filter. The relay request body is the same for all filters.
 
 DNS AliasMode targets outside Pubky namespaces, routing CNAMEs, ECH, and
 HTTP/3 are unsupported. Separate TLS delegation records are ignored.
@@ -141,7 +144,7 @@ times out fetching its target returns HTTP 504 with this body.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "packets": ["<base64-encoded signed alias packet>"],
   "error": { "status": 504, "message": "resolution timed out" }
 }
