@@ -11,9 +11,9 @@ use std::{
 use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName, SignedPacket};
 
 use super::{
-    binding_records::{alias_target, service_bindings, AliasTarget, BindingType},
+    binding_records::{alias_target, service_bindings, BindingType},
     routing::https_candidates,
-    Resolution, ResolutionRequest, ServiceBindingResolution, ServiceBindings,
+    Resolution, ResolutionRequest, ServiceBindingResolution, ServiceBindings, ServiceTarget,
 };
 
 const MAX_ROUTING_NAMES: usize = 32;
@@ -89,12 +89,12 @@ impl AliasChain {
             .map_or(packet_deadline, |previous| previous.min(packet_deadline));
         fresh_deadline(expires_at)?;
         let result = match alias_target(&packet, &self.owner, self.kind)? {
-            Some(AliasTarget::Pubky(target)) => {
+            Some(ServiceTarget::Pubky(target)) => {
                 return Ok(ControlFlow::Continue(
                     self.follow_alias(target, expires_at)?,
                 ));
             }
-            Some(AliasTarget::Dns(target)) => TraversalResult::DnsAlias { target, expires_at },
+            Some(ServiceTarget::Dns(target)) => TraversalResult::DnsAlias { target, expires_at },
             None => TraversalResult::Packet {
                 owner: self.owner,
                 packet,

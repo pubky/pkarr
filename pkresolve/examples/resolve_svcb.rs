@@ -16,8 +16,8 @@ use pkarr::{
     Keypair, SignedPacket,
 };
 use pkresolve::{
-    resolve_service_bindings, Error as ResolveError, PublicKey, ServiceBindingResolution,
-    ServiceName,
+    resolve_service_bindings, Error as ResolveError, PublicKey, ServiceBinding,
+    ServiceBindingResolution, ServiceTarget,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let operator_key = operator.to_z32();
     let service = format!("_demo.{operator_key}");
 
-    // ServiceMode advertises both targets. Publish the fallback first to show
+    // ServiceMode advertises the targets. Publish the fallback first to show
     // that resolution returns them in priority order.
     let service_packet = SignedPacket::builder()
         .svcb(
@@ -41,6 +41,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         // The preferred binding names the bare operator key as its target.
         .address(Name::new(".")?, "203.0.113.10".parse()?, 300)
+        // A ServiceMode target of "." uses the full record owner, _demo.<operator>.
+        .svcb(
+            Name::new("_demo")?,
+            SVCB::new(5, Name::new(".")?).with_param(SVCParam::Port(6287)),
+            300,
+        )
+        .address(Name::new("_demo")?, "203.0.113.20".parse()?, 300)
         .sign(&operator)?;
 
     // AliasMode can direct the next query to Pkarr or DNS. The root target
@@ -76,7 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match resolve_service_bindings(&qname, &packets) {
             Ok(ServiceBindingResolution::Bindings(result)) => {
                 println!("  Signed bindings at {}", result.owner);
-                for binding in &result.bindings {
+                for binding in result.iter() {
                     print_endpoint(binding, &packets)?;
                 }
             }
@@ -96,21 +103,24 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn print_endpoint(
-    binding: &SVCB<'_>,
+    binding: ServiceBinding<'_>,
     packets: &HashMap<PublicKey, Arc<SignedPacket>>,
 ) -> Result<(), Box<dyn Error>> {
-    // Both endpoints in this example advertise an explicit port (SvcParamKey 3).
-    let Some(SVCParam::Port(port)) = binding.get_param(3) else {
+    // Every endpoint here advertises an explicit port (SvcParamKey 3).
+    let record = binding.record();
+    let Some(SVCParam::Port(port)) = record.get_param(3) else {
         return Err("expected an explicit port in the example binding".into());
     };
-    let target = binding.target.to_string();
     println!(
-        "  priority={} target={target}. port={port}",
-        binding.priority
+        "  priority={} target={}. port={port}",
+        record.priority, record.target
     );
-    let Ok(name) = target.parse::<ServiceName>() else {
-        println!("    Resolve {target}. with public DNS and use port {port}.");
-        return Ok(());
+    let name = match binding.effective_target()? {
+        ServiceTarget::Pubky(name) => name,
+        ServiceTarget::Dns(name) => {
+            println!("    Resolve {name}. with public DNS and use port {port}.");
+            return Ok(());
+        }
     };
 
     let packet = packets

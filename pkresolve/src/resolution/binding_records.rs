@@ -1,5 +1,6 @@
 //! Exact-name lookup and alias rules for signed HTTPS and SVCB records.
 
+use super::ServiceTarget;
 use crate::{Error, ServiceName, SignedPacket};
 use pkarr::dns::{
     rdata::{RData, SVCParam, SVCB},
@@ -12,17 +13,12 @@ pub(super) enum BindingType {
     Svcb,
 }
 
-pub(super) enum AliasTarget {
-    Pubky(ServiceName),
-    Dns(Name<'static>),
-}
-
 /// Select the first alias of the requested type in signed packet order.
 pub(super) fn alias_target(
     packet: &SignedPacket,
     owner: &ServiceName,
     kind: BindingType,
-) -> Result<Option<AliasTarget>, Error> {
+) -> Result<Option<ServiceTarget>, Error> {
     let records = records_at(packet, owner);
     check_routing_cname(&records)?;
     for record in records {
@@ -32,24 +28,31 @@ pub(super) fn alias_target(
             _ => continue,
         };
         if binding.priority == 0 {
-            return classify_alias(&binding.target, kind).map(Some);
+            if binding.target.iter().next().is_none() {
+                return Err(Error::ServiceUnavailable);
+            }
+            let target = explicit_target(&binding.target).ok_or(match kind {
+                BindingType::Https => {
+                    Error::Unsupported("HTTPS AliasMode target outside Pubky namespace")
+                }
+                BindingType::Svcb => Error::InvalidRecord("invalid Pubky alias target"),
+            })?;
+            return Ok(Some(target));
         }
     }
     Ok(None)
 }
 
-fn classify_alias(name: &Name<'_>, kind: BindingType) -> Result<AliasTarget, Error> {
-    let suffix = name.iter().next_back().ok_or(Error::ServiceUnavailable)?;
-    // Formatting a wire label containing a dot can change its boundaries.
-    match name.to_string().parse::<ServiceName>() {
-        Ok(target) if same_name(name, target.as_str()) => Ok(AliasTarget::Pubky(target)),
-        _ if matches!(kind, BindingType::Svcb)
-            && ServiceName::key_from_label(&suffix.to_string()).is_some() =>
-        {
-            Err(Error::InvalidRecord("invalid Pubky alias target"))
-        }
-        _ => Ok(AliasTarget::Dns(name.clone().into_owned())),
+/// Classify a non-root target by its final wire label. A name under a Pubky
+/// key must also be representable as an exact ServiceName.
+pub(super) fn explicit_target(name: &Name<'_>) -> Option<ServiceTarget> {
+    let suffix = name.iter().next_back()?;
+    if ServiceName::key_from_label(&suffix.to_string()).is_none() {
+        return Some(ServiceTarget::Dns(name.clone().into_owned()));
     }
+    let target: ServiceName = name.to_string().parse().ok()?;
+    // A literal dot within a wire label must not become a label separator.
+    same_name(name, target.as_str()).then_some(ServiceTarget::Pubky(target))
 }
 
 pub(super) fn service_bindings(

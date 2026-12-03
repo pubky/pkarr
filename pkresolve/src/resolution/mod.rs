@@ -13,5 +13,5 @@ pub use resolve::{
 };
 pub use types::{
     EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
-    ServiceBindingResolution, ServiceBindings,
+    ServiceBinding, ServiceBindingResolution, ServiceBindings, ServiceTarget,
 };

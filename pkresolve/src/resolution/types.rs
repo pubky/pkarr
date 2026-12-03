@@ -210,6 +210,54 @@ pub struct ServiceBindings {
     pub expires_at: Instant,
 }
 
+impl ServiceBindings {
+    /// Iterate over the signed records with the final owner needed to interpret each target.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = ServiceBinding<'_>> {
+        self.bindings.iter().map(|record| ServiceBinding {
+            owner: &self.owner,
+            record,
+        })
+    }
+}
+
+/// A signed ServiceMode record paired with its final owner.
+#[derive(Clone, Copy, Debug)]
+pub struct ServiceBinding<'a> {
+    owner: &'a ServiceName,
+    record: &'a pkarr::dns::rdata::SVCB<'static>,
+}
+
+impl<'a> ServiceBinding<'a> {
+    /// Original record, including its signed target, priority, and service parameters.
+    pub fn record(&self) -> &'a pkarr::dns::rdata::SVCB<'static> {
+        self.record
+    }
+
+    /// The name to use for address lookup. A root target uses the record's owner.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid Pubky name or an AliasMode record.
+    pub fn effective_target(&self) -> Result<ServiceTarget, Error> {
+        if self.record.priority == 0 {
+            return Err(Error::InvalidRecord("expected a ServiceMode record"));
+        }
+        if self.record.target.iter().next().is_none() {
+            return Ok(ServiceTarget::Pubky(self.owner.clone()));
+        }
+        super::binding_records::explicit_target(&self.record.target)
+            .ok_or(Error::InvalidRecord("invalid Pubky service target"))
+    }
+}
+
+/// A name for address lookup after resolving a ServiceMode binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceTarget {
+    /// Look up addresses at this exact name in the key owner's signed packet.
+    Pubky(ServiceName),
+    /// Look up addresses in DNS using the original wire labels.
+    Dns(pkarr::dns::Name<'static>),
+}
+
 /// The result of following signed SVCB aliases from a Pubky name.
 #[derive(Clone, Debug)]
 pub enum ServiceBindingResolution {

@@ -15,14 +15,14 @@ use futures_lite::future::{block_on, poll_once};
 use pkarr::{
     dns::{
         rdata::{SVCParam, SVCB},
-        Name,
+        Label, Name,
     },
     Keypair, SignedPacket, SignedPacketBuilder,
 };
 use pkresolve::{
     resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
     resolve_service_bindings_async, AsyncPacketProvider, Error, HttpProtocol, PacketProvider,
-    PublicKey, ResolutionRequest, ServiceBindingResolution, ServiceName,
+    PublicKey, ResolutionRequest, ServiceBindingResolution, ServiceName, ServiceTarget,
 };
 
 fn now() -> SystemTime {
@@ -181,10 +181,55 @@ fn service_bindings_follow_only_svcb_aliases_and_preserve_signed_parameters() {
         };
         assert_eq!(result.owner, owner);
         assert_eq!(result.bindings, [preferred.clone(), alternate.clone()]);
+        let mut bindings = result.iter();
+        let explicit = bindings.next().unwrap();
+        assert_eq!(explicit.record(), &preferred);
+        assert_eq!(
+            explicit.effective_target().unwrap(),
+            ServiceTarget::Pubky(other_key.parse().unwrap())
+        );
+        let same_owner = bindings.next().unwrap();
+        assert_eq!(same_owner.record(), &alternate);
+        assert_eq!(
+            same_owner.effective_target().unwrap(),
+            ServiceTarget::Pubky(owner.clone())
+        );
         assert!(result.expires_at > before);
         assert!(result.expires_at <= std::time::Instant::now() + Duration::from_secs(60));
     }
     assert_eq!(source.requested(), [alice.public_key(), bob.public_key()]);
+}
+
+#[test]
+fn service_targets_preserve_dns_labels_and_reject_invalid_pubky_names() {
+    let owner = key(1);
+    let key_label = owner.to_z32();
+    let qname = format!("_demo.{key_label}").parse().unwrap();
+    // Both names contain one wire label with a literal dot.
+    let scoped_label = Label::new_unchecked(b"edge.app");
+    let dns = Name::new_with_labels(&[scoped_label.clone(), Label::new(b"example").unwrap()]);
+    let invalid = Name::new_with_labels(&[scoped_label, Label::new(key_label.as_bytes()).unwrap()]);
+    let name = Name::new("_demo").unwrap();
+    let packet = proof(
+        SignedPacket::builder()
+            .svcb(name.clone(), SVCB::new(1, dns.clone()), 300)
+            .svcb(name, SVCB::new(2, invalid), 300),
+        &owner,
+    );
+    let ServiceBindingResolution::Bindings(result) =
+        resolve_service_bindings(&qname, &packet_cache(vec![packet])).unwrap()
+    else {
+        panic!("expected ServiceMode bindings");
+    };
+    let mut bindings = result.iter();
+    assert_eq!(
+        bindings.next().unwrap().effective_target().unwrap(),
+        ServiceTarget::Dns(dns.into_owned())
+    );
+    assert!(matches!(
+        bindings.next().unwrap().effective_target(),
+        Err(Error::InvalidRecord("invalid Pubky service target"))
+    ));
 }
 
 #[test]

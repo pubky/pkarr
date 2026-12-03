@@ -139,10 +139,13 @@ The resolver follows priority-zero SVCB aliases within Pubky namespaces.
 Match the returned `ServiceBindingResolution` to decide what to do next.
 
 - `Bindings` contains the final signed owner and its ServiceMode records in
-  ascending priority order. Each record retains its target and parameters,
-  including unknown keys. Apply your protocol's port, ALPN, mandatory-key,
-  and authentication rules. A positive-priority record can name a public DNS
-  host as its connection target.
+  ascending priority order. For each binding in `bindings.iter()`, use
+  `binding.effective_target()?` to find where to look up A/AAAA records.
+  `ServiceTarget::Pubky(name)` identifies a name in a signed packet and
+  `ServiceTarget::Dns(name)` identifies a DNS query name. A target of `.`
+  uses the exact final record owner, including its service labels.
+  Read the original priority, target, and parameters with `binding.record()`
+  and apply your protocol's port, ALPN, mandatory-key, and authentication rules.
 - `DnsAlias { target, expires_at }` delegates the lookup to public DNS. Query
   SVCB at the exact absolute name in `target`, including its service labels.
   For example, an alias to `_pubky.example.org.` calls for an SVCB query at
