@@ -75,7 +75,7 @@ pub(super) fn service_bindings(
     Ok(bindings)
 }
 
-fn check_routing_cname(records: &[&ResourceRecord<'_>]) -> Result<(), Error> {
+pub(super) fn check_routing_cname(records: &[&ResourceRecord<'_>]) -> Result<(), Error> {
     if !records
         .iter()
         .any(|record| matches!(record.rdata, RData::CNAME(_)))

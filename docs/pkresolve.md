@@ -19,17 +19,17 @@ flowchart TD
     P -->|Fresh packet| R["Read HTTPS records for that exact name"]
     R -->|AliasMode| T
     R -->|Compatible ServiceMode| OK["Resolution with endpoint candidates"]
+    R -->|No HTTPS record and signed host addresses| A["Direct address fallback"]
     R -->|Disabled or unusable service| E["Routing error"]
     P -->|Missing packet or failed lookup| F["Lookup error"]
 ```
 
 1. **Request and result.** A `ServiceName` pairs an exact name such as
    `app.<key>` with the public key that owns it. A `ResolutionRequest` adds
-   the URL port, supported HTTP protocols, and an endpoint filter. By default,
-   `Resolution.candidates` includes direct TLS addresses and signed ICANN
-   hostnames in one list ordered by signed priority. Use `IcannOnly` or
-   `DirectOnly` to select one type. Each candidate carries its effective port
-   and compatible protocols.
+   the URL port, supported HTTP protocols, and an endpoint filter.
+   `Resolution.candidates` holds either priority-ordered HTTPS endpoints or
+   a single direct route from signed A/AAAA records. Use `IcannOnly` or
+   `DirectOnly` to select an authentication method.
    [Service names][names] ·
    [Request and result types][types]
 2. **Packet lookup.** A `PacketProvider` supplies a validated packet for an

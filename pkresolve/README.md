@@ -45,8 +45,8 @@ in preference order, and rejects missing or unknown fields.
 `ResolveBundle` carries the schema version, base64 packet strings, and a
 required `BundleResolution` summary. Create the summary with
 `BundleResolution::from(resolution)`. It contains the service, URL port,
-delegated TLS public key, and one priority-ordered list of endpoint candidates.
-In bundle schema 2 each candidate has a `kind` of `direct_tls` or `icann`.
+delegated TLS public key, and endpoint candidates. In schema 3, `candidates`
+contains either an `https_records` list or one `address_fallback` object.
 The `valid_until_unix_ms` field expresses expiry in Unix milliseconds on the
 relay's clock. Clients derive their own monotonic deadline from the packets
 to account for packet age during transport.
@@ -93,9 +93,23 @@ Both entry points share routing and freshness checks. The synchronous entry
 point needs no executor. The async entry point awaits each packet lookup;
 dropping its future drops the pending lookup. Providers own I/O timeouts.
 
-`Resolution.candidates` lists compatible HTTPS endpoints in ascending signed
-priority across both target types. Equal priorities have equal preference.
-Each candidate includes its connection port and compatible protocols.
+Match `resolution.candidates` to determine how the route was discovered:
+
+- `EndpointCandidates::HttpsRecords(endpoints)` contains advertised HTTPS
+  endpoints in ascending signed priority across both target types. Equal
+  priorities have equal preference.
+- `EndpointCandidates::AddressFallback(endpoint)` contains one direct TLS
+  route. Try its signed A/AAAA addresses at the URL port. Offer the client's
+  requested protocols, use the original service as SNI and HTTP authority,
+  and verify the peer against `resolution.tls_public_key`.
+
+Address fallback requires a fresh packet with no HTTPS record at the lookup
+name. For `https://blog.<key>:8443`, look up HTTPS at
+`_8443._https.blog.<key>` and use addresses at `blog.<key>` for fallback.
+After an alias, use addresses at the exact final alias target. Incompatible
+or disabled HTTPS records prevent fallback. `IcannOnly` excludes this route.
+
+For advertised HTTPS endpoints:
 
 - For `EndpointTarget::DirectTls(addresses)`, connect to a signed address or
   hint. Use the original service as HTTP authority and SNI, and verify

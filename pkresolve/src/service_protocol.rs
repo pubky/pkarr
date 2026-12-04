@@ -11,10 +11,10 @@ pub use crate::resolution::request::ResolveRequest;
 use serde::{Deserialize, Serialize};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::{EndpointCandidate, Resolution};
+use crate::{EndpointCandidates, Resolution};
 
 /// Supported packet bundle schema version.
-pub const BUNDLE_SCHEMA: u32 = 2;
+pub const BUNDLE_SCHEMA: u32 = 3;
 
 /// JSON response containing the packets and a required resolution summary.
 /// Deserialization does not validate the schema or packet contents.
@@ -63,8 +63,8 @@ pub struct BundleResolution {
     pub tls_public_key: String,
     /// Original URL port, independent of candidate connection ports.
     pub url_port: u16,
-    /// All HTTPS candidates in the same priority order as the local resolution.
-    pub candidates: Vec<EndpointCandidate>,
+    /// Advertised HTTPS endpoints or the direct address fallback from replay.
+    pub candidates: EndpointCandidates,
     /// Absolute expiry in Unix milliseconds, rounded down. Derived using the
     /// relay's wall clock; interpreting it depends on clock agreement.
     pub valid_until_unix_ms: u64,

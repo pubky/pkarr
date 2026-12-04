@@ -95,11 +95,18 @@ impl AliasChain {
                 ));
             }
             Some(ServiceTarget::Dns(target)) => TraversalResult::DnsAlias { target, expires_at },
-            None => TraversalResult::Packet {
-                owner: self.owner,
-                packet,
-                expires_at,
-            },
+            None => {
+                let terminal = TerminalPacket {
+                    owner: self.owner,
+                    packet,
+                    expires_at,
+                };
+                if self.visited.len() == 1 {
+                    TraversalResult::Original(terminal)
+                } else {
+                    TraversalResult::AliasTarget(terminal)
+                }
+            }
         };
         Ok(ControlFlow::Break(result))
     }
@@ -126,51 +133,51 @@ impl AliasChain {
 
 /// Signed evidence for local records or a delegation out of the Pubky namespace.
 pub(super) enum TraversalResult {
-    Packet {
-        owner: ServiceName,
-        packet: Arc<SignedPacket>,
-        expires_at: Instant,
-    },
+    Original(TerminalPacket),
+    AliasTarget(TerminalPacket),
     DnsAlias {
         target: pkarr::dns::Name<'static>,
         expires_at: Instant,
     },
 }
 
+/// The final record owner, its signed packet, and the deadline for the chain.
+pub(super) struct TerminalPacket {
+    owner: ServiceName,
+    packet: Arc<SignedPacket>,
+    expires_at: Instant,
+}
+
 impl TraversalResult {
     pub(super) fn https_endpoints(self, request: &ResolutionRequest) -> Result<Resolution, Error> {
-        let Self::Packet {
-            owner,
-            packet,
-            expires_at,
-        } = self
-        else {
-            return Err(Error::Unsupported(
-                "HTTPS AliasMode target outside Pubky namespace",
-            ));
+        let (terminal, address_owner) = match &self {
+            Self::Original(terminal) => (terminal, request.service()),
+            Self::AliasTarget(terminal) => (terminal, &terminal.owner),
+            Self::DnsAlias { .. } => {
+                return Err(Error::Unsupported(
+                    "HTTPS AliasMode target outside Pubky namespace",
+                ))
+            }
         };
-        let candidates = https_candidates(request, &owner, &packet)?;
+        let candidates =
+            https_candidates(request, &terminal.owner, address_owner, &terminal.packet)?;
         Ok(Resolution {
             service: request.service().clone(),
             url_port: request.url_port(),
-            tls_public_key: owner.public_key().clone(),
+            tls_public_key: terminal.owner.public_key().clone(),
             candidates,
-            expires_at: fresh_deadline(expires_at)?,
+            expires_at: fresh_deadline(terminal.expires_at)?,
         })
     }
 
     pub(super) fn service_bindings(self) -> Result<ServiceBindingResolution, Error> {
         match self {
-            Self::Packet {
-                owner,
-                packet,
-                expires_at,
-            } => {
-                let bindings = service_bindings(&packet, &owner)?;
+            Self::Original(terminal) | Self::AliasTarget(terminal) => {
+                let bindings = service_bindings(&terminal.packet, &terminal.owner)?;
                 let result = ServiceBindings {
-                    owner,
+                    owner: terminal.owner,
                     bindings,
-                    expires_at: fresh_deadline(expires_at)?,
+                    expires_at: fresh_deadline(terminal.expires_at)?,
                 };
                 Ok(ServiceBindingResolution::Bindings(Box::new(result)))
             }
@@ -248,10 +255,13 @@ mod tests {
         let resolution = resolve_https_endpoints(&request, &packets).unwrap();
         assert_eq!(&resolution.service, request.service());
         assert_eq!(resolution.url_port, 8443);
-        assert_eq!(resolution.candidates.len(), 1);
-        assert_eq!(resolution.candidates[0].port.get(), 8443);
+        let crate::EndpointCandidates::HttpsRecords(endpoints) = resolution.candidates else {
+            panic!("expected HTTPS records")
+        };
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].port.get(), 8443);
         assert_eq!(
-            resolution.candidates[0].target,
+            endpoints[0].target,
             crate::EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
         );
     }

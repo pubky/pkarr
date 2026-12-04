@@ -10,41 +10,71 @@ use pkarr::dns::{
 use crate::{Error, PublicKey, ServiceName, SignedPacket};
 
 use super::{
-    binding_records::records_at, https_records::https_services, EndpointCandidate, EndpointTarget,
-    ResolutionRequest,
+    binding_records::{check_routing_cname, records_at},
+    https_records::compatible_services,
+    DirectAddressEndpoint, EndpointCandidates, EndpointFilter, EndpointTarget, HttpProtocol,
+    HttpsEndpoint, ResolutionRequest,
 };
 
 pub(super) fn https_candidates(
     request: &ResolutionRequest,
     routing_owner: &ServiceName,
+    address_owner: &ServiceName,
     packet: &SignedPacket,
-) -> Result<Vec<EndpointCandidate>, Error> {
+) -> Result<EndpointCandidates, Error> {
     let records = records_at(packet, routing_owner);
-    let mut candidates = service_candidates(&records, routing_owner, request)?;
+    let mut advertised = records
+        .iter()
+        .filter_map(|record| match &record.rdata {
+            RData::HTTPS(https) => Some(&https.0),
+            _ => None,
+        })
+        .peekable();
+    if advertised.peek().is_none() {
+        return address_fallback(request, address_owner, packet);
+    }
+    let services = compatible_services(advertised, request.supported_protocols())?;
+    let owner_addresses: Vec<_> = address_records(&records).collect();
+    let mut candidates = service_candidates(services, routing_owner, &owner_addresses, request)?;
     candidates.retain(|candidate| request.endpoint_filter().allows(&candidate.target));
     if candidates.is_empty() {
         return Err(Error::NoCompatibleEndpoint);
     }
     candidates.sort_by_key(|candidate| candidate.priority);
-    Ok(candidates)
+    Ok(EndpointCandidates::HttpsRecords(candidates))
+}
+
+fn address_fallback(
+    request: &ResolutionRequest,
+    owner: &ServiceName,
+    packet: &SignedPacket,
+) -> Result<EndpointCandidates, Error> {
+    if request.endpoint_filter() == EndpointFilter::IcannOnly {
+        return Err(Error::NoCompatibleEndpoint);
+    }
+    let records = records_at(packet, owner);
+    check_routing_cname(&records)?;
+    let addresses = unique_addresses(address_records(&records));
+    if addresses.is_empty() {
+        return Err(Error::NoCompatibleEndpoint);
+    }
+    Ok(EndpointCandidates::AddressFallback(DirectAddressEndpoint {
+        addresses,
+        port: request.nonzero_url_port(),
+    }))
 }
 
 /// Validate compatible records before the caller filters by target type.
 fn service_candidates(
-    records: &[&ResourceRecord<'_>],
+    services: Vec<(&SVCB<'_>, Vec<HttpProtocol>)>,
     owner: &ServiceName,
+    owner_addresses: &[IpAddr],
     request: &ResolutionRequest,
-) -> Result<Vec<EndpointCandidate>, Error> {
-    let services = https_services(records, request.supported_protocols())?;
-    if services.is_empty() {
-        return Err(Error::NoCompatibleEndpoint);
-    }
-
-    let owner_addresses = address_records(records);
+) -> Result<Vec<HttpsEndpoint>, Error> {
     let mut candidates = Vec::new();
     let mut missing_direct_addresses = false;
     for (service, protocols) in services {
-        let Some(target) = endpoint_target(service, owner, &owner_addresses) else {
+        let Some(target) = endpoint_target(service, owner, owner_addresses) else {
             continue;
         };
         let port = connection_port(service, request)?;
@@ -52,10 +82,11 @@ fn service_candidates(
             missing_direct_addresses = true;
             continue;
         }
-        candidates.push(EndpointCandidate {
+        candidates.push(HttpsEndpoint {
             target,
             port,
-            priority: service.priority,
+            priority: NonZeroU16::new(service.priority)
+                .ok_or(Error::InvalidRecord("expected HTTPS ServiceMode"))?,
             protocols,
         });
     }
@@ -126,15 +157,12 @@ pub(super) fn https_record_name(request: &ResolutionRequest) -> Result<ServiceNa
     }
 }
 
-fn address_records(records: &[&ResourceRecord<'_>]) -> Vec<IpAddr> {
-    records
-        .iter()
-        .filter_map(|record| match &record.rdata {
-            RData::A(address) => Some(IpAddr::V4(address.address.into())),
-            RData::AAAA(address) => Some(IpAddr::V6(address.address.into())),
-            _ => None,
-        })
-        .collect()
+fn address_records<'a>(records: &'a [&ResourceRecord<'_>]) -> impl Iterator<Item = IpAddr> + 'a {
+    records.iter().filter_map(|record| match &record.rdata {
+        RData::A(address) => Some(IpAddr::V4(address.address.into())),
+        RData::AAAA(address) => Some(IpAddr::V6(address.address.into())),
+        _ => None,
+    })
 }
 
 fn address_hints<'a>(service: &'a SVCB<'_>) -> impl Iterator<Item = IpAddr> + 'a {

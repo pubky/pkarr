@@ -11,7 +11,8 @@
 //! For asynchronous packet sources, use [`resolve_https_endpoints_async`] with an
 //! [`AsyncPacketProvider`].
 //! Missing evidence is never a negative answer.
-//! [`Resolution::candidates`] contains compatible routes in signed priority order.
+//! [`Resolution::candidates`] distinguishes priority-ordered HTTPS records
+//! from a direct TLS fallback using signed A/AAAA records.
 //! [`EndpointTarget::DirectTls`] uses the final owner's raw TLS key and the
 //! original service as SNI. [`EndpointTarget::Icann`] uses Web PKI for the
 //! signed hostname. Select either type with [`ResolutionRequest::with_endpoint_filter`].
@@ -40,9 +41,9 @@ pub use pkarr::{dns, PublicKey, SignedPacket};
 pub use provider::{AsyncPacketProvider, PacketProvider};
 pub use resolution::{
     resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
-    resolve_service_bindings_async, EndpointCandidate, EndpointFilter, EndpointTarget,
-    HttpProtocol, Resolution, ResolutionRequest, ServiceBinding, ServiceBindingResolution,
-    ServiceBindings, ServiceTarget,
+    resolve_service_bindings_async, DirectAddressEndpoint, EndpointCandidates, EndpointFilter,
+    EndpointTarget, HttpProtocol, HttpsEndpoint, Resolution, ResolutionRequest, ServiceBinding,
+    ServiceBindingResolution, ServiceBindings, ServiceTarget,
 };
 pub use service_name::ServiceName;
 

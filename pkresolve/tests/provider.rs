@@ -21,9 +21,17 @@ use pkarr::{
 };
 use pkresolve::{
     resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
-    resolve_service_bindings_async, AsyncPacketProvider, Error, HttpProtocol, PacketProvider,
-    PublicKey, ResolutionRequest, ServiceBindingResolution, ServiceName, ServiceTarget,
+    resolve_service_bindings_async, AsyncPacketProvider, EndpointCandidates, Error, HttpProtocol,
+    HttpsEndpoint, PacketProvider, PublicKey, ResolutionRequest, ServiceBindingResolution,
+    ServiceName, ServiceTarget,
 };
+
+fn https_records(candidates: &EndpointCandidates) -> &[HttpsEndpoint] {
+    let EndpointCandidates::HttpsRecords(records) = candidates else {
+        panic!("expected advertised HTTPS endpoints, got {candidates:?}");
+    };
+    records
+}
 
 fn now() -> SystemTime {
     SystemTime::now()
@@ -375,7 +383,7 @@ fn resolution_only_queries_the_destination_packet() {
     let source = TestProvider::new(&proofs);
     let result = block_on(resolve_https_endpoints_async(&request(&alice), &source)).unwrap();
     assert_eq!(source.requested(), vec![alice.public_key()]);
-    assert_eq!(result.candidates.len(), 2);
+    assert_eq!(https_records(&result.candidates).len(), 2);
     assert_eq!(result.service.public_key(), &alice.public_key());
     assert_eq!(&result.service, request(&alice).service());
 }
@@ -387,7 +395,7 @@ fn response_bundle_uses_the_same_resolution_path_without_network_fallback() {
     let proofs = delegated(&alice, &provider);
     let bundle = packet_cache(proofs.clone());
     let result = resolve_https_endpoints(&request(&alice), &bundle).unwrap();
-    assert_eq!(result.candidates.len(), 2);
+    assert_eq!(https_records(&result.candidates).len(), 2);
     // Delegation targets are not required for direct destination-key TLS.
     let destination_only = packet_cache(proofs[..1].to_vec());
     assert!(resolve_https_endpoints(&request(&alice), &destination_only).is_ok());
@@ -571,7 +579,7 @@ fn local_cache_miss_can_be_filled_from_a_server_bundle_before_retrying() {
         cache.insert(packet.public_key(), packet.clone());
     }
     let result = resolve_https_endpoints(&request(&alice), &cache).unwrap();
-    assert_eq!(result.candidates.len(), 2);
+    assert_eq!(https_records(&result.candidates).len(), 2);
     let key = provider.public_key();
     assert!(Arc::ptr_eq(&cache[&key], &response[&key]));
 }
@@ -634,7 +642,7 @@ fn unsupported_protocols_are_filtered_without_tls_lookups() {
     let source = TestProvider::new(&[packet]);
     let result = block_on(resolve_https_endpoints_async(&request(&alice), &source)).unwrap();
     assert_eq!(source.requested(), vec![alice.public_key()]);
-    let candidates = &result.candidates;
+    let candidates = https_records(&result.candidates);
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].port.get(), 443);
     assert_eq!(candidates[0].protocols.as_slice(), &[HttpProtocol::Http11]);

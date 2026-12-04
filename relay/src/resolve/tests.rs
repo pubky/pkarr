@@ -25,8 +25,8 @@ use pkarr::{
 use pkresolve::{
     service_client::{Error as ClientError, Preparation},
     service_protocol::{ResolveBundle, ResolveErrorBundle, ResolveRequest, BUNDLE_SCHEMA},
-    AsyncPacketProvider, EndpointFilter, EndpointTarget, HttpProtocol, ResolutionRequest,
-    ServiceClient,
+    AsyncPacketProvider, EndpointCandidates, EndpointFilter, EndpointTarget, HttpProtocol,
+    HttpsEndpoint, ResolutionRequest, ServiceClient,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -114,6 +114,13 @@ impl TestRelay {
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
         self.app.clone().oneshot(request).await.unwrap()
     }
+}
+
+fn https_records(candidates: &EndpointCandidates) -> &[HttpsEndpoint] {
+    let EndpointCandidates::HttpsRecords(records) = candidates else {
+        panic!("expected advertised HTTPS endpoints, got {candidates:?}");
+    };
+    records
 }
 
 fn packet(keypair: &Keypair, ttl: u32) -> SignedPacket {
@@ -211,9 +218,9 @@ async fn cached_bundle_round_trips_through_service_client_without_refreshing_obs
     assert!(expiry_ms > now_ms && expiry_ms <= now_ms + 270_000);
     assert_eq!(resolution.service, *original.service());
     assert_eq!(resolution.url_port, 8443);
-    assert_eq!(resolution.candidates[0].port.get(), 8443);
+    assert_eq!(https_records(&resolution.candidates)[0].port.get(), 8443);
     assert_eq!(
-        resolution.candidates[0].target,
+        https_records(&resolution.candidates)[0].target,
         EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
     );
     assert!(matches!(
@@ -324,7 +331,7 @@ async fn absent_packet_and_incompatible_service_are_distinct_failures() {
         .unwrap()
         .is_empty());
 
-    // An address alone cannot authorize a route without HTTPS ServiceMode.
+    // Only the port-prefixed HTTPS query name has an address. The URL host has none.
     let address_only = SignedPacket::builder()
         .address(
             "_8443._https.app".try_into().unwrap(),
@@ -340,6 +347,41 @@ async fn absent_packet_and_incompatible_service_are_distinct_failures() {
     let bundle: ResolveErrorBundle = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bundle.error.message, "no compatible endpoint");
     assert_eq!(bundle.packets, [STANDARD.encode(address_only.serialize())]);
+}
+
+#[tokio::test]
+async fn relay_and_client_replay_address_fallback_for_the_url_host() {
+    let relay = TestRelay::new(None).await;
+    let key = Keypair::random();
+    let ip: IpAddr = "203.0.113.10".parse().unwrap();
+    relay.cache(
+        &SignedPacket::builder()
+            .address("app".try_into().unwrap(), ip, 300)
+            .sign(&key)
+            .unwrap(),
+    );
+    let mut client = ServiceClient::default();
+    let original = request(&key);
+    let Preparation::Fetch(fetch) = client.prepare(original.clone()).unwrap() else {
+        panic!("expected fetch")
+    };
+    let response = relay.post(fetch.body().to_owned()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let summary: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
+    let replay = client.accept_bundle(fetch, &bytes).unwrap();
+    assert_eq!(summary.resolution.candidates, replay.candidates);
+    assert_eq!(
+        replay.candidates,
+        EndpointCandidates::AddressFallback(pkresolve::DirectAddressEndpoint {
+            addresses: vec![ip],
+            port: original.url_port().try_into().unwrap(),
+        })
+    );
+    assert!(matches!(
+        client.prepare(original).unwrap(),
+        Preparation::Ready(_)
+    ));
 }
 
 #[tokio::test]
@@ -384,28 +426,31 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let bundle: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
     let result = client.accept_bundle(icann_fetch, &bytes).unwrap();
-    assert_eq!(bundle.resolution.candidates.len(), 2);
-    assert_eq!(bundle.resolution.candidates[0], result.candidates[0]);
+    let advertised = https_records(&bundle.resolution.candidates);
+    let icann = https_records(&result.candidates);
+    assert_eq!(advertised.len(), 2);
+    assert_eq!(advertised[0], icann[0]);
     assert_eq!(result.service.public_key(), &keypair.public_key());
-    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(icann.len(), 1);
     assert_eq!(
-        result.candidates[0].target,
+        icann[0].target,
         EndpointTarget::Icann {
             hostname: "homeserver.pubky.app".into(),
             address_hints: vec![]
         }
     );
-    assert_eq!(result.candidates[0].port.get(), 443);
+    assert_eq!(icann[0].port.get(), 443);
     let direct = client.accept_bundle(direct_fetch, &bytes).unwrap();
     let Preparation::Ready(cached) = client.prepare(direct_request).unwrap() else {
         panic!("direct endpoints should resolve from the same cached packet");
     };
     assert_eq!(cached.candidates, direct.candidates);
-    assert_eq!(direct.candidates.len(), 1);
-    assert_eq!(bundle.resolution.candidates[1], direct.candidates[0]);
-    assert_eq!(direct.candidates[0].port.get(), 6287);
+    let direct_endpoints = https_records(&direct.candidates);
+    assert_eq!(direct_endpoints.len(), 1);
+    assert_eq!(advertised[1], direct_endpoints[0]);
+    assert_eq!(direct_endpoints[0].port.get(), 6287);
     assert_eq!(
-        direct.candidates[0].target,
+        direct_endpoints[0].target,
         EndpointTarget::DirectTls(vec![IpAddr::V4(address)])
     );
 }
@@ -697,7 +742,7 @@ async fn alias_resolution_bundles_both_cached_packets_for_client_replay() {
     assert_eq!(&resolution.service, original.service());
     assert_eq!(resolution.tls_public_key, target.public_key());
     assert_eq!(bundle.resolution.tls_public_key, target.to_z32());
-    assert_eq!(resolution.candidates[0].port.get(), 8443);
+    assert_eq!(https_records(&resolution.candidates)[0].port.get(), 8443);
     assert!(
         resolution
             .expires_at

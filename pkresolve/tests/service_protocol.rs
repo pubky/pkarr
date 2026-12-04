@@ -5,7 +5,8 @@
 use pkarr::Keypair;
 use pkresolve::{
     service_protocol::{BundleResolution, ResolveBundle, ResolveRequest, BUNDLE_SCHEMA},
-    EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ResolutionRequest,
+    EndpointCandidates, EndpointFilter, EndpointTarget, HttpProtocol, HttpsEndpoint, Resolution,
+    ResolutionRequest,
 };
 use serde_json::{json, Value};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -73,13 +74,13 @@ fn deserialization_rejects_invalid_requests() {
 #[test]
 fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
     let original = json!({
-        "schema": 2,
+        "schema": 3,
         "packets": ["first", "second"],
         "resolution": {
             "service": service_name(),
             "tls_public_key": Keypair::from_secret_key(&[1; 32]).to_z32(),
             "url_port": 8443,
-            "candidates": [],
+            "candidates": {"https_records": []},
             "valid_until_unix_ms": 0,
         },
     });
@@ -98,15 +99,15 @@ fn summary_encodes_routes_tls_key_and_expiry() {
         service: service_name().parse().unwrap(),
         url_port: 8443,
         tls_public_key: Keypair::from_secret_key(&[2; 32]).public_key(),
-        candidates: vec![EndpointCandidate {
+        candidates: EndpointCandidates::HttpsRecords(vec![HttpsEndpoint {
             target: EndpointTarget::DirectTls(vec![
                 "203.0.113.10".parse().unwrap(),
                 "2001:db8::1".parse().unwrap(),
             ]),
             port: 9443.try_into().unwrap(),
-            priority: 1,
+            priority: 1.try_into().unwrap(),
             protocols: vec![HttpProtocol::Http2, HttpProtocol::Http11],
-        }],
+        }]),
         expires_at: Instant::now() - Duration::from_secs(1),
     };
     let before = SystemTime::now()
@@ -122,13 +123,13 @@ fn summary_encodes_routes_tls_key_and_expiry() {
             "service": service_name(),
             "tls_public_key": Keypair::from_secret_key(&[2; 32]).to_z32(),
             "url_port": 8443,
-            "candidates": [{
+            "candidates": {"https_records": [{
                 "kind": "direct_tls",
                 "target": ["203.0.113.10", "2001:db8::1"],
                 "port": 9443,
                 "priority": 1,
                 "protocols": ["h2", "http/1.1"],
-            }],
+            }]},
             "valid_until_unix_ms": summary.valid_until_unix_ms,
         })
     );
@@ -137,9 +138,27 @@ fn summary_encodes_routes_tls_key_and_expiry() {
 }
 
 #[test]
+fn fallback_wire_format_contains_a_single_unranked_route() {
+    let candidates = EndpointCandidates::AddressFallback(pkresolve::DirectAddressEndpoint {
+        addresses: vec!["2001:db8::1".parse().unwrap()],
+        port: 443.try_into().unwrap(),
+    });
+    let mut json = json!({"address_fallback": {
+        "addresses": ["2001:db8::1"], "port": 443
+    }});
+    assert_eq!(serde_json::to_value(&candidates).unwrap(), json);
+    assert_eq!(
+        serde_json::from_value::<EndpointCandidates>(json.clone()).unwrap(),
+        candidates
+    );
+    json["https_records"] = json!([]);
+    assert!(serde_json::from_value::<EndpointCandidates>(json).is_err());
+}
+
+#[test]
 fn icann_summary_round_trips_with_and_without_address_hints() {
     let key = Keypair::from_secret_key(&[1; 32]);
-    let endpoint = EndpointCandidate {
+    let endpoint = HttpsEndpoint {
         target: EndpointTarget::Icann {
             hostname: "homeserver.example".into(),
             address_hints: vec![
@@ -148,20 +167,20 @@ fn icann_summary_round_trips_with_and_without_address_hints() {
             ],
         },
         port: 9443.try_into().unwrap(),
-        priority: 10,
+        priority: 10.try_into().unwrap(),
         protocols: vec![HttpProtocol::Http11],
     };
     let resolution = Resolution {
         service: key.to_z32().parse().unwrap(),
         url_port: 8443,
         tls_public_key: key.public_key(),
-        candidates: vec![endpoint],
+        candidates: EndpointCandidates::HttpsRecords(vec![endpoint]),
         expires_at: Instant::now() + Duration::from_secs(60),
     };
     let summary = BundleResolution::from(resolution);
     let mut json = serde_json::to_value(&summary).unwrap();
     assert_eq!(
-        json["candidates"],
+        json["candidates"]["https_records"],
         json!([{
             "kind": "icann",
             "target": {
@@ -176,13 +195,16 @@ fn icann_summary_round_trips_with_and_without_address_hints() {
     let decoded: BundleResolution = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(decoded.candidates, summary.candidates);
 
-    json["candidates"][0]["target"]
+    json["candidates"]["https_records"][0]["target"]
         .as_object_mut()
         .unwrap()
         .remove("address_hints");
     let without_hints: BundleResolution = serde_json::from_value(json.clone()).unwrap();
+    let EndpointCandidates::HttpsRecords(records) = &without_hints.candidates else {
+        panic!("expected HTTPS records")
+    };
     assert!(
-        matches!(&without_hints.candidates[0].target, EndpointTarget::Icann { address_hints, .. } if address_hints.is_empty())
+        matches!(&records[0].target, EndpointTarget::Icann { address_hints, .. } if address_hints.is_empty())
     );
     assert_eq!(serde_json::to_value(without_hints).unwrap(), json);
 }

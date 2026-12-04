@@ -14,6 +14,7 @@ pub use resolve::{
     resolve_service_bindings_async,
 };
 pub use types::{
-    EndpointCandidate, EndpointFilter, EndpointTarget, HttpProtocol, Resolution, ServiceBinding,
-    ServiceBindingResolution, ServiceBindings, ServiceTarget,
+    DirectAddressEndpoint, EndpointCandidates, EndpointFilter, EndpointTarget, HttpProtocol,
+    HttpsEndpoint, Resolution, ServiceBinding, ServiceBindingResolution, ServiceBindings,
+    ServiceTarget,
 };

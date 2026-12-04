@@ -163,11 +163,11 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
         "tls_public_key": other_key.to_z32(),
         "service": other_key.to_z32(),
         "url_port": 1234,
-        "candidates": [{
+        "candidates": {"https_records": [{
             "kind": "direct_tls",
             "target": ["203.0.113.99"],
             "port": 1234,
-            "priority": 0,
+            "priority": 2,
             "protocols": ["h2"],
         }, {
             "kind": "icann",
@@ -175,7 +175,7 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
             "port": 443,
             "priority": 1,
             "protocols": ["http/1.1"],
-        }],
+        }]},
         "valid_until_unix_ms": u64::MAX,
     });
     let mut client = ServiceClient::default();
@@ -185,15 +185,18 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
     let resolved = client
         .accept_bundle(fetch, &serde_json::to_vec(&response).unwrap())
         .unwrap();
-    assert_eq!(resolved.candidates.len(), 1);
+    let pkresolve::EndpointCandidates::HttpsRecords(endpoints) = &resolved.candidates else {
+        panic!("expected HTTPS records")
+    };
+    assert_eq!(endpoints.len(), 1);
     assert_eq!(resolved.service, *request(&key).service());
     assert_eq!(resolved.tls_public_key, key.public_key());
     assert_eq!(resolved.url_port, 8443);
     assert_eq!(
-        resolved.candidates[0].target,
+        endpoints[0].target,
         pkresolve::EndpointTarget::DirectTls(vec!["203.0.113.10".parse().unwrap()])
     );
-    assert_eq!(resolved.candidates[0].port.get(), 8443);
+    assert_eq!(endpoints[0].port.get(), 8443);
     assert!(
         resolved
             .expires_at
@@ -221,7 +224,7 @@ fn unsupported_bundle_schema_does_not_populate_the_cache() {
     response["resolution"]["candidates"] = json!([{
         "addresses": ["203.0.113.10"], "port": 8443, "priority": 1, "protocols": ["http/1.1"],
     }]);
-    for schema in [1, 99] {
+    for schema in [1, 2, 99] {
         let Preparation::Fetch(fetch) = client.prepare(request(&key)).unwrap() else {
             panic!("empty cache should require a bundle");
         };

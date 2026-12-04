@@ -38,28 +38,30 @@ A successful response has status `200`, content type `application/json`, and
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "packets": ["<base64-encoded native signed packet>"],
   "resolution": {
     "service": "app.<key>",
     "tls_public_key": "<final-routing-owner-key>",
     "url_port": 443,
-    "candidates": [
-      {
-        "kind": "direct_tls",
-        "target": ["203.0.113.10"],
-        "port": 443,
-        "priority": 1,
-        "protocols": ["h2", "http/1.1"]
-      },
-      {
-        "kind": "icann",
-        "target": { "hostname": "homeserver.example" },
-        "port": 443,
-        "priority": 10,
-        "protocols": ["http/1.1"]
-      }
-    ],
+    "candidates": {
+      "https_records": [
+        {
+          "kind": "direct_tls",
+          "target": ["203.0.113.10"],
+          "port": 443,
+          "priority": 1,
+          "protocols": ["h2", "http/1.1"]
+        },
+        {
+          "kind": "icann",
+          "target": { "hostname": "homeserver.example" },
+          "port": 443,
+          "priority": 10,
+          "protocols": ["http/1.1"]
+        }
+      ]
+    },
     "valid_until_unix_ms": 1792584270000
   }
 }
@@ -72,7 +74,7 @@ the raw payload returned by `GET /{key}`. Serving a cached packet does not
 advance its observation time.
 
 `resolution` is the relay's computed result, included for convenience. It
-contains the original service and URL port, candidates in priority order, and
+contains the original service and URL port, endpoint candidates, and
 the absolute expiry as `valid_until_unix_ms` (Unix milliseconds, rounded down).
 This timestamp uses the relay's wall clock, so interpreting it depends on
 clock agreement. Network delay does not restart its lifetime. The process-local
@@ -93,7 +95,7 @@ The endpoint delegates routing decisions to PKResolve's implementation:
 - Same-name HTTPS ServiceMode records, with signed addresses or address hints.
 - HTTP/1.1 and HTTP/2, with direct raw-key TLS authentication using the
   final routing owner's public key.
-- Exact service scope and port handling; addresses alone do not enable a route.
+- Direct address fallback when the applicable HTTPS record is absent.
 
 HTTPS AliasMode follows exact target names within Pubky namespaces. Every
 packet used is included in the bundle, and the earliest packet expiry limits
@@ -102,10 +104,29 @@ reported as `tls_public_key`. Direct routes retain the original HTTP authority a
 Loops and chains longer than 32 names are rejected. Multiple aliases select
 the first in signed packet order so clients can reproduce the resolution. Alias parameters are ignored.
 
-Schema 2 combines direct TLS and ICANN routes in one `candidates` list.
-Lower priorities come first. Candidates with equal priority retain their
-signed packet order. Schema 1 used separate `candidates` and
-`icann_endpoints` lists. Clients and relays must agree on the bundle schema.
+Schema 3 uses one of two forms for `candidates`. The `https_records` list
+contains advertised endpoints in ascending signed priority. Equal priorities
+retain signed packet order. The `address_fallback` form contains one direct
+TLS route. For example, an A-only packet can produce this field:
+
+```json
+{
+  "candidates": {
+    "address_fallback": {
+      "addresses": ["203.0.113.10"],
+      "port": 443
+    }
+  }
+}
+```
+
+For fallback, connect on the original URL port and offer the protocols from
+the request during the TLS handshake.
+Authenticate it with the original service as SNI and the final routing owner's
+raw key. Clients and relays must agree on the schema. Schema 2 encoded
+`candidates` as a bare list and cannot represent an address fallback.
+
+For entries in `https_records`:
 
 - For `kind: "direct_tls"`, `target` is an array of IP addresses. Connect
   with the original service as SNI and verify the peer with `tls_public_key`.
@@ -146,7 +167,7 @@ times out fetching its target returns HTTP 504 with this body.
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "packets": ["<base64-encoded signed alias packet>"],
   "error": { "status": 504, "message": "resolution timed out" }
 }

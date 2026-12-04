@@ -1,28 +1,26 @@
 //! Select HTTPS ServiceMode records and compatible application protocols.
 
-use pkarr::dns::{
-    rdata::{RData, SVCParam, SVCB},
-    ResourceRecord,
-};
+use pkarr::dns::rdata::{SVCParam, SVCB};
 
 use crate::Error;
 
 use super::{binding_records::validate_service_params, HttpProtocol};
 
-pub(super) fn https_services<'a>(
-    records: &[&'a ResourceRecord<'a>],
+/// Check every advertised binding before deriving connection targets.
+pub(super) fn compatible_services<'a>(
+    bindings: impl Iterator<Item = &'a SVCB<'a>>,
     supported_protocols: &[HttpProtocol],
 ) -> Result<Vec<(&'a SVCB<'a>, Vec<HttpProtocol>)>, Error> {
     let mut services = Vec::new();
-    for record in records {
-        let RData::HTTPS(https) = &record.rdata else {
-            continue;
-        };
-        let protocols = compatible_protocols(&https.0, supported_protocols)?;
+    for binding in bindings {
+        let protocols = compatible_protocols(binding, supported_protocols)?;
         if protocols.is_empty() {
             continue;
         }
-        services.push((&https.0, protocols));
+        services.push((binding, protocols));
+    }
+    if services.is_empty() {
+        return Err(Error::NoCompatibleEndpoint);
     }
     Ok(services)
 }

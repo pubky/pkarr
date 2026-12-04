@@ -81,20 +81,50 @@ pub enum EndpointTarget {
     },
 }
 
+/// Connection choices derived from a fresh signed packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "service-protocol",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(feature = "service-protocol", serde(rename_all = "snake_case"))]
+pub enum EndpointCandidates {
+    /// Compatible HTTPS ServiceMode endpoints in ascending signed priority.
+    HttpsRecords(Vec<HttpsEndpoint>),
+    /// A single direct route when the applicable HTTPS record is absent.
+    AddressFallback(DirectAddressEndpoint),
+}
+
+/// A direct TLS route using A/AAAA records. Use the original service as SNI
+/// and authenticate the peer with [`Resolution::tls_public_key`]. Offer
+/// the protocols from [`ResolutionRequest::supported_protocols`](super::ResolutionRequest::supported_protocols)
+/// during the TLS handshake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "service-protocol",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+pub struct DirectAddressEndpoint {
+    /// Signed A/AAAA addresses at the origin host or the final alias target.
+    pub addresses: Vec<IpAddr>,
+    /// Original URL port.
+    pub port: NonZeroU16,
+}
+
 /// One compatible route from a signed HTTPS ServiceMode record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "service-protocol",
     derive(serde::Serialize, serde::Deserialize)
 )]
-pub struct EndpointCandidate {
+pub struct HttpsEndpoint {
     /// Connection destination and required authentication method.
     #[cfg_attr(feature = "service-protocol", serde(flatten))]
     pub target: EndpointTarget,
     /// Effective connection port from the HTTPS record or the original URL.
     pub port: NonZeroU16,
     /// Lower values are preferred; callers shuffle equal-priority candidates.
-    pub priority: u16,
+    pub priority: NonZeroU16,
     /// Compatible ALPNs in client preference order.
     pub protocols: Vec<HttpProtocol>,
 }
@@ -181,8 +211,8 @@ pub struct Resolution {
     pub url_port: u16,
     /// Final routing owner's raw TLS key for direct connections.
     pub tls_public_key: PublicKey,
-    /// Compatible endpoints in ascending signed priority order across target types.
-    pub candidates: Vec<EndpointCandidate>,
+    /// Advertised HTTPS endpoints or a single direct address fallback.
+    pub candidates: EndpointCandidates,
     /// Earliest expiry of all packets used to derive these candidates.
     pub expires_at: Instant,
 }

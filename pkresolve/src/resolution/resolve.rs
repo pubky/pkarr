@@ -12,15 +12,19 @@ use super::{
 /// Resolve HTTPS endpoints for the original service name and URL port.
 /// The provider supplies the validated packet and owns caching, proof collection,
 /// and I/O timeouts. The result expires at the earliest packet deadline in the
-/// alias chain. Traversal visits at most 32 names and rejects loops.
+/// alias chain. Check `expires_at` before reusing the result.
+/// Traversal visits at most 32 names and rejects loops.
 /// This function calls the provider synchronously and needs no async runtime.
 /// Use [`resolve_https_endpoints_async`] for an asynchronous packet source.
 ///
+/// When the final owner has no HTTPS records, clients that support direct TLS
+/// can use signed A/AAAA records with the original URL port. Address lookup
+/// uses the original URL host until an alias selects an exact target name.
+///
 /// # Errors
 /// Rejects missing packets, expired records, ambiguous DNS sets, and unsupported
-/// routing. No compatible ServiceMode record means failure, even if address
-/// records exist.
-/// Callers must check `expires_at` before reusing the result.
+/// routing. Returns [`Error::NoCompatibleEndpoint`] if the final owner advertises
+/// HTTPS records but none are compatible with the request.
 pub fn resolve_https_endpoints(
     request: &ResolutionRequest,
     provider: &(impl PacketProvider + ?Sized),

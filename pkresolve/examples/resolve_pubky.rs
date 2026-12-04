@@ -3,10 +3,18 @@
 //! For async packet sources, implement `AsyncPacketProvider` and call
 //! `resolve_https_endpoints_async(&request, &provider).await` instead.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    num::NonZeroU16,
+    sync::Arc,
+};
 
 use pkarr::{dns::rdata::SVCB, dns::Name, Keypair, SignedPacket};
-use pkresolve::{resolve_https_endpoints, EndpointTarget, HttpProtocol, ResolutionRequest};
+use pkresolve::{
+    resolve_https_endpoints, EndpointCandidates, EndpointTarget, HttpProtocol, Resolution,
+    ResolutionRequest,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let keypair = Keypair::random();
@@ -25,26 +33,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request =
         ResolutionRequest::new(keypair.to_z32().parse()?, 443, vec![HttpProtocol::Http11])?;
     let result = resolve_https_endpoints(&request, &provider)?;
-    for candidate in &result.candidates {
-        match &candidate.target {
-            EndpointTarget::DirectTls(addresses) => {
-                for address in addresses {
-                    println!(
-                        "priority {}: {} (SNI {}, raw TLS key {})",
-                        candidate.priority,
-                        std::net::SocketAddr::new(*address, candidate.port.get()),
-                        result.service,
-                        result.tls_public_key,
-                    );
+    match &result.candidates {
+        EndpointCandidates::AddressFallback(endpoint) => {
+            print_direct(
+                &result,
+                "address fallback",
+                &endpoint.addresses,
+                endpoint.port,
+            );
+        }
+        EndpointCandidates::HttpsRecords(endpoints) => {
+            for candidate in endpoints {
+                let label = format!("priority {}", candidate.priority);
+                match &candidate.target {
+                    EndpointTarget::DirectTls(addresses) => {
+                        print_direct(&result, &label, addresses, candidate.port);
+                    }
+                    EndpointTarget::Icann { hostname, .. } => {
+                        println!("{label}: https://{hostname}:{}", candidate.port);
+                    }
                 }
-            }
-            EndpointTarget::Icann { hostname, .. } => {
-                println!(
-                    "priority {}: https://{}:{}",
-                    candidate.priority, hostname, candidate.port
-                );
             }
         }
     }
     Ok(())
+}
+
+fn print_direct(result: &Resolution, label: &str, addresses: &[IpAddr], port: NonZeroU16) {
+    for &address in addresses {
+        let socket = SocketAddr::new(address, port.get());
+        println!(
+            "{label}: {socket} (SNI {}, raw TLS key {})",
+            result.service, result.tls_public_key
+        );
+    }
 }
