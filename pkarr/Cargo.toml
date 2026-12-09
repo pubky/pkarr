@@ -91,7 +91,7 @@ reqwest = { workspace = true, optional = true }
 anyhow = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 reqwest = { workspace = true }
-rstest = "0.28"
+rstest = "0.29"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 pkarr-relay = { path = "../relay" }
