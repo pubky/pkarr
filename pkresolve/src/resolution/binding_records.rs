@@ -31,12 +31,8 @@ pub(super) fn alias_target(
             if binding.target.iter().next().is_none() {
                 return Err(Error::ServiceUnavailable);
             }
-            let target = explicit_target(&binding.target).ok_or(match kind {
-                BindingType::Https => {
-                    Error::Unsupported("HTTPS AliasMode target outside Pubky namespace")
-                }
-                BindingType::Svcb => Error::InvalidRecord("invalid Pubky alias target"),
-            })?;
+            let target = explicit_target(&binding.target)
+                .ok_or(Error::InvalidRecord("invalid Pubky alias target"))?;
             return Ok(Some(target));
         }
     }

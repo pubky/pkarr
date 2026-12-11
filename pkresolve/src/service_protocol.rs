@@ -14,7 +14,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::{EndpointCandidates, Resolution};
 
 /// Supported packet bundle schema version.
-pub const BUNDLE_SCHEMA: u32 = 4;
+pub const BUNDLE_SCHEMA: u32 = 5;
 
 /// JSON response containing the packets and a required resolution summary.
 /// Deserialization does not validate the schema or packet contents.
@@ -57,13 +57,14 @@ pub struct RelayDiagnostic {
 /// This summary is informational; it does not authenticate routes or TLS keys.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BundleResolution {
-    /// Original scoped service name, used for SNI and HTTP authority.
+    /// Original scoped Pubky service name. Direct TLS uses it for SNI and HTTP authority.
     pub service: String,
-    /// Z32-encoded raw TLS key, including HTTPS AliasMode delegation.
-    pub tls_public_key: String,
+    /// Z32-encoded raw TLS key, for direct routes. Absent for a public DNS alias.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_public_key: Option<String>,
     /// Original URL port, independent of candidate connection ports.
     pub url_port: u16,
-    /// Advertised HTTPS endpoints or the direct address fallback from replay.
+    /// HTTPS endpoints, the direct address fallback, or a signed DNS handoff.
     pub candidates: EndpointCandidates,
     /// Absolute expiry in Unix milliseconds, rounded down. Derived using the
     /// relay's wall clock; interpreting it depends on clock agreement.
@@ -77,7 +78,7 @@ impl From<Resolution> for BundleResolution {
         let monotonic_now = Instant::now();
         Self {
             service: resolution.service.into(),
-            tls_public_key: resolution.tls_public_key.to_z32(),
+            tls_public_key: resolution.tls_public_key.map(|key| key.to_z32()),
             url_port: resolution.url_port,
             candidates: resolution.candidates,
             valid_until_unix_ms: unix_expiry_ms(resolution.expires_at, monotonic_now, wall_now),

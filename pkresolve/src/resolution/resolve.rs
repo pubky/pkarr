@@ -1,5 +1,7 @@
 //! Drive the shared traversal with synchronous or asynchronous packet retrieval.
 
+use std::ops::ControlFlow;
+
 use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName};
 
 use super::{
@@ -18,6 +20,9 @@ use super::{
 /// This function calls the provider synchronously and needs no async runtime.
 /// Use [`resolve_https_endpoints_async`] for an asynchronous packet source.
 ///
+/// A signed alias to a public hostname delegates the next HTTPS lookup and
+/// Web PKI authentication to that hostname. The host performs the DNS lookup.
+///
 /// When the final owner has no HTTPS records, clients that support direct TLS
 /// can use signed A/AAAA records with the original URL port. Address lookup
 /// uses the original URL host until an alias selects an exact target name.
@@ -31,7 +36,10 @@ pub fn resolve_https_endpoints(
     provider: &(impl PacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
     let terminal = lookup(https_record_name(request)?, BindingType::Https, provider)?;
-    let mut lookup = terminal.https_lookup(request)?;
+    let mut lookup = match terminal.https_lookup(request)? {
+        ControlFlow::Break(resolution) => return Ok(resolution),
+        ControlFlow::Continue(lookup) => lookup,
+    };
     for key in lookup.address_keys() {
         let packet = required_packet(&key, provider.get_packet(&key))?;
         lookup.add_address_packet(&key, &packet)?;
@@ -50,7 +58,10 @@ pub async fn resolve_https_endpoints_async(
     provider: &(impl AsyncPacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
     let terminal = lookup_async(https_record_name(request)?, BindingType::Https, provider).await?;
-    let mut lookup = terminal.https_lookup(request)?;
+    let mut lookup = match terminal.https_lookup(request)? {
+        ControlFlow::Break(resolution) => return Ok(resolution),
+        ControlFlow::Continue(lookup) => lookup,
+    };
     for key in lookup.address_keys() {
         let packet = required_packet(&key, provider.get_packet(&key).await)?;
         lookup.add_address_packet(&key, &packet)?;

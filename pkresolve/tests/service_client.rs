@@ -91,7 +91,7 @@ fn service_request_preserves_scope_port_and_protocol_preferences() {
 
     let response = bundle(&[packet(&key, "203.0.113.10")]);
     let resolved = client.accept_bundle(fetch, &response).unwrap();
-    assert_eq!(resolved.tls_public_key, key.public_key());
+    assert_eq!(resolved.tls_public_key, Some(key.public_key()));
     assert_eq!(&resolved.service, original.service());
     assert_eq!(resolved.url_port, 8443);
     let Preparation::Ready(cached) = client.prepare(original).unwrap() else {
@@ -173,7 +173,7 @@ fn bundle_replay_requires_the_address_packet_only_for_direct_routes() {
         panic!("missing address packet")
     };
     let result = client.accept_bundle(fetch, &complete).unwrap();
-    assert_eq!(result.tls_public_key, owner.public_key());
+    assert_eq!(result.tls_public_key, Some(owner.public_key()));
     let Preparation::Ready(cached) = client.prepare(req).unwrap() else {
         panic!("complete proof was cached")
     };
@@ -269,7 +269,7 @@ fn summary_cannot_override_routes_or_replace_packet_evidence() {
     };
     assert_eq!(endpoints.len(), 1);
     assert_eq!(resolved.service, *request(&key).service());
-    assert_eq!(resolved.tls_public_key, key.public_key());
+    assert_eq!(resolved.tls_public_key, Some(key.public_key()));
     assert_eq!(resolved.url_port, 8443);
     assert_eq!(
         endpoints[0].target,
@@ -303,7 +303,7 @@ fn unsupported_bundle_schema_does_not_populate_the_cache() {
     response["resolution"]["candidates"] = json!([{
         "addresses": ["203.0.113.10"], "port": 8443, "priority": 1, "protocols": ["http/1.1"],
     }]);
-    for schema in [1, 2, 99] {
+    for schema in [1, 2, 4, 99] {
         let Preparation::Fetch(fetch) = client.prepare(request(&key)).unwrap() else {
             panic!("empty cache should require a bundle");
         };
@@ -364,7 +364,7 @@ fn successful_replay_caches_the_alias_chain_and_skips_unrelated_packets() {
         panic!("expected an initial fetch");
     };
     let resolution = client.accept_bundle(fetch, &response).unwrap();
-    assert_eq!(resolution.tls_public_key, delegate.public_key());
+    assert_eq!(resolution.tls_public_key, Some(delegate.public_key()));
 
     for owner in [&origin, &delegate] {
         assert!(matches!(

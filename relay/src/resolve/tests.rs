@@ -456,7 +456,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
 }
 
 #[tokio::test]
-async fn unsupported_routing_returns_the_signed_alias() {
+async fn public_https_alias_returns_a_replayable_web_pki_delegation() {
     let relay = TestRelay::new(None).await;
     let keypair = Keypair::random();
     let alias = SignedPacket::builder()
@@ -468,11 +468,44 @@ async fn unsupported_routing_returns_the_signed_alias() {
         .sign(&keypair)
         .unwrap();
     relay.cache(&alias);
-    let response = relay.post(body(&keypair).to_string()).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut client = ServiceClient::default();
+    let original = request(&keypair);
+    let Preparation::Fetch(fetch) = client.prepare(original.clone()).unwrap() else {
+        panic!("empty cache");
+    };
+    let response = relay.post(fetch.body().to_owned()).await;
+    assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-    let bundle: ResolveErrorBundle = serde_json::from_slice(&bytes).unwrap();
+    let bundle: ResolveBundle = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bundle.packets, [STANDARD.encode(alias.serialize())]);
+    assert_eq!(bundle.resolution.tls_public_key, None);
+    assert_eq!(
+        bundle.resolution.candidates,
+        EndpointCandidates::DnsAlias {
+            hostname: "elsewhere.example".into()
+        }
+    );
+
+    // Only the signed alias may select the Web PKI identity during replay.
+    let mut tampered: Value = serde_json::from_slice(&bytes).unwrap();
+    tampered["resolution"]["candidates"]["dns_alias"]["hostname"] = json!("wrong.example");
+    let resolution = client
+        .accept_bundle(fetch, &serde_json::to_vec(&tampered).unwrap())
+        .unwrap();
+    assert_eq!(resolution.candidates, bundle.resolution.candidates);
+    assert_eq!(resolution.tls_public_key, None);
+    assert_eq!(resolution.url_port, 8443);
+    assert_eq!(&resolution.service, original.service());
+    assert!(matches!(
+        client.prepare(original.clone()).unwrap(),
+        Preparation::Ready(_)
+    ));
+    assert!(matches!(
+        client.prepare(original.with_endpoint_filter(EndpointFilter::DirectOnly)),
+        Err(ClientError::Resolution(
+            pkresolve::Error::NoCompatibleEndpoint
+        ))
+    ));
 }
 
 #[tokio::test]
@@ -740,8 +773,8 @@ async fn alias_resolution_bundles_both_cached_packets_for_client_replay() {
     assert_eq!(bundle.packets.len(), 2);
     let resolution = client.accept_bundle(fetch, &bytes).unwrap();
     assert_eq!(&resolution.service, original.service());
-    assert_eq!(resolution.tls_public_key, target.public_key());
-    assert_eq!(bundle.resolution.tls_public_key, target.to_z32());
+    assert_eq!(resolution.tls_public_key, Some(target.public_key()));
+    assert_eq!(bundle.resolution.tls_public_key, Some(target.to_z32()));
     assert_eq!(https_records(&resolution.candidates)[0].port.get(), 8443);
     assert!(
         resolution

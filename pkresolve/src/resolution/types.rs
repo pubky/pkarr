@@ -93,6 +93,13 @@ pub enum EndpointCandidates {
     HttpsRecords(Vec<HttpsEndpoint>),
     /// A single direct route when the applicable HTTPS record is absent.
     AddressFallback(DirectAddressEndpoint),
+    /// A signed HTTPS AliasMode handoff to public DNS and Web PKI.
+    DnsAlias {
+        /// Query HTTPS at this exact absolute hostname (no port prefix).
+        /// Use it for SNI, certificate verification, and the HTTP authority
+        /// even when subsequent DNS records select a different socket target.
+        hostname: String,
+    },
 }
 
 /// A direct TLS route using A/AAAA records. Use the original service as SNI
@@ -209,9 +216,10 @@ pub struct Resolution {
     pub service: ServiceName,
     /// Original URL port.
     pub url_port: u16,
-    /// Final routing owner's raw TLS key for direct connections.
-    pub tls_public_key: PublicKey,
-    /// Advertised HTTPS endpoints or a single direct address fallback.
+    /// Final Pubky routing owner's raw key for direct connections. A public
+    /// DNS alias delegates authentication to Web PKI and supplies no raw key.
+    pub tls_public_key: Option<PublicKey>,
+    /// Advertised HTTPS endpoints, a direct address fallback, or a DNS handoff.
     pub candidates: EndpointCandidates,
     /// Earliest expiry of all packets used to derive these candidates.
     pub expires_at: Instant,

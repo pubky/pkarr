@@ -74,7 +74,7 @@ fn deserialization_rejects_invalid_requests() {
 #[test]
 fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
     let original = json!({
-        "schema": 4,
+        "schema": 5,
         "packets": ["first", "second"],
         "resolution": {
             "service": service_name(),
@@ -98,7 +98,7 @@ fn summary_encodes_routes_tls_key_and_expiry() {
     let resolution = Resolution {
         service: service_name().parse().unwrap(),
         url_port: 8443,
-        tls_public_key: Keypair::from_secret_key(&[2; 32]).public_key(),
+        tls_public_key: Some(Keypair::from_secret_key(&[2; 32]).public_key()),
         candidates: EndpointCandidates::HttpsRecords(vec![HttpsEndpoint {
             target: EndpointTarget::DirectTls(vec![
                 "203.0.113.10".parse().unwrap(),
@@ -173,7 +173,7 @@ fn icann_summary_round_trips_with_and_without_address_hints() {
     let resolution = Resolution {
         service: key.to_z32().parse().unwrap(),
         url_port: 8443,
-        tls_public_key: key.public_key(),
+        tls_public_key: Some(key.public_key()),
         candidates: EndpointCandidates::HttpsRecords(vec![endpoint]),
         expires_at: Instant::now() + Duration::from_secs(60),
     };

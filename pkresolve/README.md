@@ -45,10 +45,9 @@ in preference order, and rejects missing or unknown fields.
 `ResolveBundle` carries the schema version, base64 packet strings, and a
 required `BundleResolution` summary. Create the summary with
 `BundleResolution::from(resolution)`. It contains the service, URL port,
-delegated TLS public key, and endpoint candidates. In schema 4, `candidates`
-contains either an `https_records` list or one `address_fallback` object.
-Schema 4 requires the signed address packets for cross-key ServiceMode routes.
-Upgrade clients and relays together. Schema-3 relays could omit those packets.
+endpoint candidates, and the raw key used for direct TLS when applicable.
+Schema 5 adds `dns_alias` alongside `https_records` and `address_fallback`.
+A DNS alias omits `tls_public_key`. Upgrade clients and relays together.
 The `valid_until_unix_ms` field expresses expiry in Unix milliseconds on the
 relay's clock. Clients derive their own monotonic deadline from the packets
 to account for packet age during transport.
@@ -104,6 +103,15 @@ Match `resolution.candidates` to determine how the route was discovered:
   route. Try its signed A/AAAA addresses at the URL port. Offer the client's
   requested protocols, use the original service as SNI and HTTP authority,
   and verify the peer against `resolution.tls_public_key`.
+- `EndpointCandidates::DnsAlias { hostname }` delegates HTTPS discovery and
+  Web PKI authentication to the signed hostname. Query HTTPS in public DNS
+  at that exact absolute name, including for nondefault URL ports. Use the
+  original URL port as the default connection port. Keep the signed hostname
+  for SNI and certificate verification through any subsequent DNS aliases
+  or ServiceMode targets. Use it with the original URL port for HTTP authority.
+  Apply the client's supported protocols and bound reuse by both the signed
+  delegation's expiry and the DNS records' TTLs. `DirectOnly` rejects this
+  handoff with `NoCompatibleEndpoint`.
 
 Address fallback requires a fresh packet with no HTTPS record at the lookup
 name. For `https://blog.<key>:8443`, look up HTTPS at
@@ -143,7 +151,11 @@ An alias overrides ServiceMode records at the same name. The resolver rejects
 loops, visits at most 32 names, and uses the first alias in signed packet
 order. Check `resolution.expires_at` before using a candidate. The earliest
 packet deadline limits the entire result, including after a failed attempt.
-Public DNS AliasMode targets, CNAME routing, ECH, and HTTP/3 are unsupported.
+For example, if `K1 HTTPS 0 example.com.` is signed by `K1` and public DNS
+answers `example.com. HTTPS 1 edge.example.net. port=8443`, connect to
+`edge.example.net`'s addresses on port 8443 and verify `example.com`.
+Selecting the Web PKI identity this way is a Pubky delegation convention.
+Routing CNAMEs in signed packets, ECH, and HTTP/3 are unsupported.
 
 Run the mixed ServiceMode example from the repository root:
 

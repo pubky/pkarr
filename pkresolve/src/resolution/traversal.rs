@@ -12,8 +12,9 @@ use crate::{AsyncPacketProvider, Error, PacketProvider, PublicKey, ServiceName, 
 
 use super::{
     binding_records::{alias_target, service_bindings, BindingType},
-    routing::HttpsLookup,
-    ResolutionRequest, ServiceBindingResolution, ServiceBindings, ServiceTarget,
+    routing::{icann_hostname, HttpsLookup},
+    EndpointCandidates, EndpointFilter, Resolution, ResolutionRequest, ServiceBindingResolution,
+    ServiceBindings, ServiceTarget,
 };
 
 const MAX_ROUTING_NAMES: usize = 32;
@@ -147,14 +148,23 @@ impl TraversalResult {
     pub(super) fn https_lookup<'a>(
         &'a self,
         request: &'a ResolutionRequest,
-    ) -> Result<HttpsLookup<'a>, Error> {
+    ) -> Result<ControlFlow<Resolution, HttpsLookup<'a>>, Error> {
         let (terminal, address_owner) = match self {
             Self::Original(terminal) => (terminal, request.service()),
             Self::AliasTarget(terminal) => (terminal, &terminal.owner),
-            Self::DnsAlias { .. } => {
-                return Err(Error::Unsupported(
-                    "HTTPS AliasMode target outside Pubky namespace",
-                ))
+            Self::DnsAlias { target, expires_at } => {
+                let hostname = icann_hostname(target)
+                    .ok_or(Error::InvalidRecord("invalid HTTPS alias hostname"))?;
+                if request.endpoint_filter() == EndpointFilter::DirectOnly {
+                    return Err(Error::NoCompatibleEndpoint);
+                }
+                return Ok(ControlFlow::Break(Resolution {
+                    service: request.service().clone(),
+                    url_port: request.url_port(),
+                    tls_public_key: None,
+                    candidates: EndpointCandidates::DnsAlias { hostname },
+                    expires_at: fresh_deadline(*expires_at)?,
+                }));
             }
         };
         HttpsLookup::new(
@@ -164,6 +174,7 @@ impl TraversalResult {
             &terminal.packet,
             terminal.expires_at,
         )
+        .map(ControlFlow::Continue)
     }
 
     pub(super) fn service_bindings(self) -> Result<ServiceBindingResolution, Error> {

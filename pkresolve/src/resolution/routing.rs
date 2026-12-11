@@ -148,7 +148,7 @@ impl<'a> HttpsLookup<'a> {
         Ok(Resolution {
             service: self.request.service().clone(),
             url_port: self.request.url_port(),
-            tls_public_key: self.routing_owner.public_key().clone(),
+            tls_public_key: Some(self.routing_owner.public_key().clone()),
             candidates,
             expires_at: fresh_deadline(self.expires_at)?,
         })
@@ -269,7 +269,7 @@ fn connection_port(service: &SVCB<'_>, request: &ResolutionRequest) -> Result<No
 }
 
 /// Preserve DNS label boundaries before passing a signed hostname to a URL API.
-fn icann_hostname(target: &Name<'_>) -> Option<String> {
+pub(super) fn icann_hostname(target: &Name<'_>) -> Option<String> {
     if !target.is_valid() {
         return None;
     }

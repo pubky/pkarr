@@ -17,7 +17,8 @@ flowchart TD
     Q["ResolutionRequest"] --> T["Traversal chooses the routing name"]
     T --> P["Provider looks up the owner's packet"]
     P -->|Fresh packet| R["Read HTTPS records for that exact name"]
-    R -->|AliasMode| T
+    R -->|Pubky alias| T
+    R -->|ICANN alias| DNS["Continue HTTPS discovery in DNS and authenticate the signed hostname"]
     R -->|Compatible ServiceMode| OK["Resolution with endpoint candidates"]
     R -->|No HTTPS record and signed host addresses| A["Direct address fallback"]
     R -->|Disabled or unusable service| E["Routing error"]
@@ -27,8 +28,8 @@ flowchart TD
 1. **Request and result.** A `ServiceName` pairs an exact name such as
    `app.<key>` with the public key that owns it. A `ResolutionRequest` adds
    the URL port, supported HTTP protocols, and an endpoint filter.
-   `Resolution.candidates` holds either priority-ordered HTTPS endpoints or
-   a single direct route from signed A/AAAA records. Use `IcannOnly` or
+   `Resolution.candidates` holds priority-ordered HTTPS endpoints, a single
+   direct route from signed A/AAAA, or a public DNS alias. Use `IcannOnly` or
    `DirectOnly` to select an authentication method.
    [Service names][names] ·
    [Request and result types][types]

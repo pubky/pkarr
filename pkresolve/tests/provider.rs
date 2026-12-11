@@ -187,7 +187,7 @@ fn service_mode_resolves_target_addresses_without_following_https_or_changing_tl
         block_on(resolve_https_endpoints_async(&req, &source)).unwrap(),
     ] {
         assert_eq!(result.service, *req.service());
-        assert_eq!(result.tls_public_key, router.public_key());
+        assert_eq!(result.tls_public_key, Some(router.public_key()));
         let endpoints = https_records(&result.candidates);
         assert_eq!(endpoints.len(), 2);
         assert_eq!(

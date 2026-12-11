@@ -11,8 +11,8 @@
 //! For asynchronous packet sources, use [`resolve_https_endpoints_async`] with an
 //! [`AsyncPacketProvider`].
 //! Missing evidence is never a negative answer.
-//! [`Resolution::candidates`] distinguishes priority-ordered HTTPS records
-//! from a direct TLS fallback using signed A/AAAA records.
+//! [`Resolution::candidates`] returns priority-ordered HTTPS records, a direct
+//! TLS fallback using signed A/AAAA, or a signed public DNS handoff.
 //! [`EndpointTarget::DirectTls`] uses the final owner's raw TLS key and the
 //! original service as SNI. [`EndpointTarget::Icann`] uses Web PKI for the
 //! signed hostname. Select either type with [`ResolutionRequest::with_endpoint_filter`].
@@ -23,9 +23,9 @@
 //! A [`ServiceBindingResolution::DnsAlias`] gives the caller the exact name
 //! for the next SVCB query in public DNS.
 //!
-//! HTTPS endpoint resolution supports AliasMode within Pubky namespaces.
-//! Its unsupported features include public DNS aliases, routing CNAMEs,
-//! ECH, and HTTP/3.
+//! A public HTTPS alias delegates DNS discovery and Web PKI authentication
+//! to its signed hostname. Routing CNAMEs in signed packets, ECH, and HTTP/3
+//! are unsupported.
 
 mod error;
 mod provider;

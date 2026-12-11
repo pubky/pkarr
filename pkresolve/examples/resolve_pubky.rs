@@ -34,20 +34,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ResolutionRequest::new(keypair.to_z32().parse()?, 443, vec![HttpProtocol::Http11])?;
     let result = resolve_https_endpoints(&request, &provider)?;
     match &result.candidates {
+        EndpointCandidates::DnsAlias { hostname } => {
+            println!(
+                "Query HTTPS at {hostname}. and verify TLS for {hostname} (original port {}).",
+                result.url_port
+            );
+        }
         EndpointCandidates::AddressFallback(endpoint) => {
             print_direct(
                 &result,
                 "address fallback",
                 &endpoint.addresses,
                 endpoint.port,
-            );
+            )?;
         }
         EndpointCandidates::HttpsRecords(endpoints) => {
             for candidate in endpoints {
                 let label = format!("priority {}", candidate.priority);
                 match &candidate.target {
                     EndpointTarget::DirectTls(addresses) => {
-                        print_direct(&result, &label, addresses, candidate.port);
+                        print_direct(&result, &label, addresses, candidate.port)?;
                     }
                     EndpointTarget::Icann { hostname, .. } => {
                         println!("{label}: https://{hostname}:{}", candidate.port);
@@ -59,12 +65,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn print_direct(result: &Resolution, label: &str, addresses: &[IpAddr], port: NonZeroU16) {
+fn print_direct(
+    result: &Resolution,
+    label: &str,
+    addresses: &[IpAddr],
+    port: NonZeroU16,
+) -> Result<(), &'static str> {
+    let key = result
+        .tls_public_key
+        .as_ref()
+        .ok_or("missing direct TLS key")?;
     for &address in addresses {
         let socket = SocketAddr::new(address, port.get());
         println!(
-            "{label}: {socket} (SNI {}, raw TLS key {})",
-            result.service, result.tls_public_key
+            "{label}: {socket} (SNI {}, raw TLS key {key})",
+            result.service
         );
     }
+    Ok(())
 }

@@ -127,7 +127,7 @@ fn direct_route_uses_verified_key_and_preserves_original_service() {
     );
     assert_eq!(candidate.port.get(), 443);
     assert_eq!(result.service.public_key(), &alice.public_key());
-    assert_eq!(result.tls_public_key, alice.public_key());
+    assert_eq!(result.tls_public_key, Some(alice.public_key()));
     assert_eq!(&result.service, req.service());
     assert_eq!(result.url_port, 443);
     assert_eq!(
@@ -161,7 +161,7 @@ fn all_endpoint_ports_use_destination_key_and_ignore_tls_delegation() {
         assert_eq!(candidates.len(), 2);
         assert_eq!(candidates[0].port.get(), 443);
         assert_eq!(result.service.public_key(), &alice.public_key());
-        assert_eq!(result.tls_public_key, alice.public_key());
+        assert_eq!(result.tls_public_key, Some(alice.public_key()));
         assert_eq!(candidates[1].port.get(), 8443);
         assert_eq!(&result.service, &service(&alice));
         // TLS delegation does not change the destination key, but its record
@@ -195,7 +195,7 @@ fn scoped_services_also_use_the_destination_key() {
     assert_eq!(&scoped.service, req.service());
     let result = resolve(&request(&alice), &[packet]).unwrap();
     assert_eq!(result.service.public_key(), &alice.public_key());
-    assert_eq!(result.tls_public_key, alice.public_key());
+    assert_eq!(result.tls_public_key, Some(alice.public_key()));
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn nondefault_url_and_connection_ports_preserve_destination_tls_key() {
     assert_eq!(result.url_port, 8443);
     assert_eq!(https_records(&result.candidates)[0].port.get(), 9443);
     assert_eq!(result.service.public_key(), &alice.public_key());
-    assert_eq!(result.tls_public_key, alice.public_key());
+    assert_eq!(result.tls_public_key, Some(alice.public_key()));
     assert_eq!(&result.service, &service(&alice));
 }
 
@@ -334,7 +334,7 @@ fn address_fallback_uses_distinct_apex_addresses() {
                 port: 443.try_into().unwrap(),
             })
         );
-        assert_eq!(result.tls_public_key, owner.public_key());
+        assert_eq!(result.tls_public_key, Some(owner.public_key()));
         assert_remaining_ttl(&result, u64::from(TTL) - 12);
     }
     let browser = request(&owner).with_endpoint_filter(EndpointFilter::IcannOnly);
@@ -376,7 +376,7 @@ fn address_fallback_on_a_nondefault_port_uses_the_url_host() {
     let direct = proof(builder.address(name("BLOG"), ip, TTL), &origin, 0, 0);
     let result = resolve(&req, &[direct]).unwrap();
     assert_eq!(result.service, *req.service());
-    assert_eq!(result.tls_public_key, origin.public_key());
+    assert_eq!(result.tls_public_key, Some(origin.public_key()));
     assert_remaining_ttl(&result, TTL.into());
     let EndpointCandidates::AddressFallback(endpoint) = result.candidates else {
         panic!("expected address fallback");
@@ -415,7 +415,7 @@ fn address_fallback_after_an_alias_uses_the_exact_target_and_its_signer() {
     );
     let result = resolve(&req, &[alias, target]).unwrap();
     assert_eq!(result.service, *req.service());
-    assert_eq!(result.tls_public_key, delegate.public_key());
+    assert_eq!(result.tls_public_key, Some(delegate.public_key()));
     assert_remaining_ttl(&result, 60);
     let EndpointCandidates::AddressFallback(endpoint) = result.candidates else {
         panic!("expected address fallback");
@@ -530,59 +530,40 @@ fn no_default_alpn_without_alpn_is_invalid() {
 }
 
 #[test]
-fn unsupported_aliases_take_precedence_over_service_records() {
+fn https_aliases_take_precedence_over_service_records() {
     let alice = key(1);
-    let unavailable = proof(
-        SignedPacket::builder().https(name("."), SVCB::new(0, name(".")), TTL),
-        &alice,
-        0,
-        0,
-    );
-    assert!(matches!(
-        resolve(&request(&alice), &[unavailable]),
-        Err(Error::ServiceUnavailable)
-    ));
-    let alias = SVCB::new(0, name("edge.example"));
-    let packet = proof(
-        SignedPacket::builder().https(name("."), alias.clone(), TTL),
-        &alice,
-        0,
-        0,
-    );
-    assert!(matches!(
-        resolve(&request(&alice), &[packet]),
-        Err(Error::Unsupported(
-            "HTTPS AliasMode target outside Pubky namespace"
-        ))
-    ));
-    let packet = proof(
-        direct_builder().https(name("."), alias.clone(), TTL),
-        &alice,
-        0,
-        0,
-    );
-    assert!(matches!(
-        resolve(&request(&alice), &[packet]),
-        Err(Error::Unsupported(
-            "HTTPS AliasMode target outside Pubky namespace"
-        ))
-    ));
-    let packet = proof(
-        direct_builder().https(name("."), alias, TTL).https(
-            name("."),
-            SVCB::new(0, name("other.example")),
-            TTL,
-        ),
-        &alice,
-        0,
-        0,
-    );
-    assert!(matches!(
-        resolve(&request(&alice), &[packet]),
-        Err(Error::Unsupported(
-            "HTTPS AliasMode target outside Pubky namespace"
-        ))
-    ));
+    let mut alias = SVCB::new(0, name("EdGe.example"));
+    alias.set_port(9443);
+    for builder in [SignedPacket::builder(), direct_builder()] {
+        let packet = proof(
+            builder.https(name("."), alias.clone(), TTL).https(
+                name("."),
+                SVCB::new(0, name("other.example")),
+                TTL,
+            ),
+            &alice,
+            0,
+            0,
+        );
+        let proofs = [packet];
+        for filter in [EndpointFilter::All, EndpointFilter::IcannOnly] {
+            let req = request(&alice).with_endpoint_filter(filter);
+            let resolution = resolve(&req, &proofs).unwrap();
+            assert_eq!(
+                resolution.candidates,
+                EndpointCandidates::DnsAlias {
+                    hostname: "edge.example".into()
+                }
+            );
+            assert_eq!(resolution.tls_public_key, None);
+            assert_eq!(resolution.url_port, 443);
+        }
+        let direct = request(&alice).with_endpoint_filter(EndpointFilter::DirectOnly);
+        assert!(matches!(
+            resolve(&direct, &proofs),
+            Err(Error::NoCompatibleEndpoint)
+        ));
+    }
     // A root-target alias disables the service even alongside ServiceMode.
     let packet = proof(
         direct_builder().https(name("."), SVCB::new(0, name(".")), TTL),
@@ -594,6 +575,64 @@ fn unsupported_aliases_take_precedence_over_service_records() {
         resolve(&request(&alice), &[packet]),
         Err(Error::ServiceUnavailable)
     ));
+}
+
+#[test]
+fn pubky_alias_chain_can_end_in_a_time_limited_web_pki_delegation() {
+    let origin = key(1);
+    let router = key(2);
+    let req = ResolutionRequest::new(service(&origin), 8443, vec![HttpProtocol::Http2]).unwrap();
+    let start = proof(
+        SignedPacket::builder().https(
+            name("_8443._https"),
+            SVCB::new(0, name(&router.to_z32())),
+            60,
+        ),
+        &origin,
+        0,
+        20,
+    );
+    let delegated = proof(
+        SignedPacket::builder().https(name("."), SVCB::new(0, name("example.com")), TTL),
+        &router,
+        0,
+        0,
+    );
+    let result = resolve(&req, &[start, delegated]).unwrap();
+    assert_eq!(
+        result.candidates,
+        EndpointCandidates::DnsAlias {
+            hostname: "example.com".into()
+        }
+    );
+    assert_eq!(result.tls_public_key, None);
+    assert_eq!(result.service, *req.service());
+    assert_eq!(result.url_port, 8443);
+    assert_remaining_ttl(&result, 40);
+}
+
+#[test]
+fn https_dns_alias_requires_a_web_pki_hostname() {
+    use pkarr::dns::Label;
+    let owner = key(1);
+    let dotted_label = Name::new_with_labels(&[Label::new_unchecked(b"edge.example")]);
+    for target in [
+        name("127.0.0.1"),
+        name("0x7f000001"),
+        name("_https.example"),
+        dotted_label,
+    ] {
+        let packet = proof(
+            SignedPacket::builder().https(name("."), SVCB::new(0, target), TTL),
+            &owner,
+            0,
+            0,
+        );
+        assert!(matches!(
+            resolve(&request(&owner), &[packet]),
+            Err(Error::InvalidRecord("invalid HTTPS alias hostname"))
+        ));
+    }
 }
 
 #[test]
@@ -793,7 +832,7 @@ fn hints_supply_routes_without_granting_tls_authority() {
     );
     let result = resolve(&request(&alice), &[packet]).unwrap();
     assert_eq!(result.service.public_key(), &alice.public_key());
-    assert_eq!(result.tls_public_key, alice.public_key());
+    assert_eq!(result.tls_public_key, Some(alice.public_key()));
     assert_eq!(
         https_records(&result.candidates)[0].target,
         EndpointTarget::DirectTls(vec!["203.0.113.10".parse::<IpAddr>().unwrap()])
@@ -915,7 +954,7 @@ fn aliases_delegate_tls_and_preserve_authority_port_and_earliest_expiry() {
     let packets = [first, second];
     let resolution = resolve(&req, &packets).unwrap();
     assert_eq!(&resolution.service, req.service());
-    assert_eq!(resolution.tls_public_key, bob.public_key());
+    assert_eq!(resolution.tls_public_key, Some(bob.public_key()));
     assert_eq!(resolution.url_port, 8443);
     assert_eq!(https_records(&resolution.candidates)[0].port.get(), 8443);
     assert_eq!(
@@ -1003,7 +1042,7 @@ fn alias_chains_are_bounded_and_missing_or_expired_targets_fail() {
         resolve(&request(&keys[0]), &packets)
             .unwrap()
             .tls_public_key,
-        keys[31].public_key()
+        Some(keys[31].public_key())
     );
     packets[1].set_last_seen(&(now() - Duration::from_secs(TTL as u64 + 1)).into());
     assert!(matches!(
@@ -1042,8 +1081,8 @@ fn multiple_aliases_choose_first_signed_record_for_repeatable_bundle_replay() {
 fn expired_packets_cannot_authorize_terminal_routing_errors() {
     let alice = key(1);
     let builders = [
-        // Missing routing records, explicit unavailability, and unsupported
-        // aliases must all permit a cache refresh once their evidence expires.
+        // Missing routing records, explicit unavailability, and DNS
+        // delegations must all permit a cache refresh once their evidence expires.
         SignedPacket::builder().address(name("."), "203.0.113.10".parse().unwrap(), TTL),
         SignedPacket::builder().https(name("."), SVCB::new(0, name(".")), TTL),
         SignedPacket::builder().https(name("."), SVCB::new(0, name("edge.example")), TTL),
