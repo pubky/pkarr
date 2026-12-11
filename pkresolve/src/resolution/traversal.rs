@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName, SignedPacket};
+use crate::{AsyncPacketProvider, Error, PacketProvider, PublicKey, ServiceName, SignedPacket};
 
 use super::{
     binding_records::{alias_target, service_bindings, BindingType},
-    routing::https_candidates,
-    Resolution, ResolutionRequest, ServiceBindingResolution, ServiceBindings, ServiceTarget,
+    routing::HttpsLookup,
+    ResolutionRequest, ServiceBindingResolution, ServiceBindings, ServiceTarget,
 };
 
 const MAX_ROUTING_NAMES: usize = 32;
@@ -75,12 +75,7 @@ impl AliasChain {
         E: StdError + Send + Sync + 'static,
     {
         let key = self.owner.public_key();
-        let packet = packet
-            .map_err(|source| Error::Provider {
-                key: Box::new(key.clone()),
-                source: Box::new(source),
-            })?
-            .ok_or_else(|| Error::MissingPacket(Box::new(key.clone())))?;
+        let packet = required_packet(key, packet)?;
         // Expired evidence cannot authorize either routes or terminal errors.
         // Check before interpreting records so cached failures can be refreshed.
         let packet_deadline = packet_expires_at(&packet)?;
@@ -149,8 +144,11 @@ pub(super) struct TerminalPacket {
 }
 
 impl TraversalResult {
-    pub(super) fn https_endpoints(self, request: &ResolutionRequest) -> Result<Resolution, Error> {
-        let (terminal, address_owner) = match &self {
+    pub(super) fn https_lookup<'a>(
+        &'a self,
+        request: &'a ResolutionRequest,
+    ) -> Result<HttpsLookup<'a>, Error> {
+        let (terminal, address_owner) = match self {
             Self::Original(terminal) => (terminal, request.service()),
             Self::AliasTarget(terminal) => (terminal, &terminal.owner),
             Self::DnsAlias { .. } => {
@@ -159,15 +157,13 @@ impl TraversalResult {
                 ))
             }
         };
-        let candidates =
-            https_candidates(request, &terminal.owner, address_owner, &terminal.packet)?;
-        Ok(Resolution {
-            service: request.service().clone(),
-            url_port: request.url_port(),
-            tls_public_key: terminal.owner.public_key().clone(),
-            candidates,
-            expires_at: fresh_deadline(terminal.expires_at)?,
-        })
+        HttpsLookup::new(
+            request,
+            &terminal.owner,
+            address_owner,
+            &terminal.packet,
+            terminal.expires_at,
+        )
     }
 
     pub(super) fn service_bindings(self) -> Result<ServiceBindingResolution, Error> {
@@ -189,8 +185,20 @@ impl TraversalResult {
     }
 }
 
+pub(super) fn required_packet<E: StdError + Send + Sync + 'static>(
+    key: &PublicKey,
+    result: Result<Option<Arc<SignedPacket>>, E>,
+) -> Result<Arc<SignedPacket>, Error> {
+    result
+        .map_err(|source| Error::Provider {
+            key: Box::new(key.clone()),
+            source: Box::new(source),
+        })?
+        .ok_or_else(|| Error::MissingPacket(Box::new(key.clone())))
+}
+
 // Processing the final records also counts against the evidence deadline.
-fn fresh_deadline(expires_at: Instant) -> Result<Instant, Error> {
+pub(super) fn fresh_deadline(expires_at: Instant) -> Result<Instant, Error> {
     if expires_at <= Instant::now() {
         Err(Error::ExpiredRecord)
     } else {
@@ -199,7 +207,7 @@ fn fresh_deadline(expires_at: Instant) -> Result<Instant, Error> {
 }
 
 /// Convert the shortest record TTL into a monotonic deadline, preserving age.
-fn packet_expires_at(packet: &SignedPacket) -> Result<Instant, Error> {
+pub(super) fn packet_expires_at(packet: &SignedPacket) -> Result<Instant, Error> {
     let ttl = packet.ttl(0, u32::MAX);
     if ttl == 0 {
         return Err(Error::Unsupported("zero TTL"));

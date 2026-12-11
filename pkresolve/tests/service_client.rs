@@ -102,6 +102,85 @@ fn service_request_preserves_scope_port_and_protocol_preferences() {
 }
 
 #[test]
+fn bundle_replay_requires_the_address_packet_only_for_direct_routes() {
+    let owner = Keypair::from_secret_key(&[1; 32]);
+    let host = Keypair::from_secret_key(&[2; 32]);
+    let target = host.to_z32();
+    let name = "_8443._https.app".try_into().unwrap();
+    let routing = SignedPacket::builder()
+        .https(name, SVCB::new(1, target.as_str().try_into().unwrap()), 300)
+        .https(
+            "_8443._https.app".try_into().unwrap(),
+            SVCB::new(2, "cdn.example".try_into().unwrap()),
+            300,
+        )
+        .sign(&owner)
+        .unwrap();
+    let addresses = SignedPacket::builder()
+        .address(".".try_into().unwrap(), "192.0.2.99".parse().unwrap(), 60)
+        .sign(&host)
+        .unwrap();
+    let complete = bundle(&[routing, addresses]);
+    let mut partial: serde_json::Value = serde_json::from_slice(&complete).unwrap();
+    partial["packets"].as_array_mut().unwrap().pop();
+    let req = request(&owner);
+    let mut client = ServiceClient::default();
+    // Schema 3 could legitimately return only the ICANN route and its packet.
+    let mut legacy = partial.clone();
+    legacy["schema"] = json!(3);
+    legacy["resolution"]["candidates"]["https_records"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let Preparation::Fetch(fetch) = client.prepare(req.clone()).unwrap() else {
+        panic!("empty cache")
+    };
+    assert!(matches!(
+        client.accept_bundle(fetch, &serde_json::to_vec(&legacy).unwrap()),
+        Err(Error::UnsupportedSchema(3))
+    ));
+
+    let Preparation::Fetch(fetch) = client.prepare(req.clone()).unwrap() else {
+        panic!("empty cache")
+    };
+    assert!(
+        matches!(client.accept_bundle(fetch, &serde_json::to_vec(&partial).unwrap()),
+        Err(Error::IncompleteBundle { key, .. }) if *key == host.public_key())
+    );
+
+    // The relay requests all routes. Its failed address lookup doesn't prevent
+    // a browser from independently verifying the signed hostname.
+    partial.as_object_mut().unwrap().remove("resolution");
+    partial["error"] = json!({"status": 404, "message": "missing target packet"});
+    let browser = req
+        .clone()
+        .with_endpoint_filter(pkresolve::EndpointFilter::IcannOnly);
+    let Preparation::Fetch(fetch) = client.prepare(browser).unwrap() else {
+        panic!("empty cache")
+    };
+    let result = client
+        .accept_bundle(fetch, &serde_json::to_vec(&partial).unwrap())
+        .unwrap();
+    let pkresolve::EndpointCandidates::HttpsRecords(routes) = result.candidates else {
+        panic!("expected HTTPS records")
+    };
+    assert_eq!(routes.len(), 1);
+    assert!(
+        matches!(&routes[0].target, pkresolve::EndpointTarget::Icann { hostname, .. } if hostname == "cdn.example")
+    );
+
+    let Preparation::Fetch(fetch) = client.prepare(req.clone()).unwrap() else {
+        panic!("missing address packet")
+    };
+    let result = client.accept_bundle(fetch, &complete).unwrap();
+    assert_eq!(result.tls_public_key, owner.public_key());
+    let Preparation::Ready(cached) = client.prepare(req).unwrap() else {
+        panic!("complete proof was cached")
+    };
+    assert_eq!(cached.candidates, result.candidates);
+}
+
+#[test]
 fn missing_or_null_summary_is_rejected_without_populating_cache() {
     let key = Keypair::from_secret_key(&[1; 32]);
     for omit_summary in [true, false] {

@@ -9,10 +9,10 @@
 
 mod bundle_packets;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use crate::service_protocol::{BundleResolution, RelayDiagnostic, BUNDLE_SCHEMA};
-use crate::{PublicKey, Resolution, ResolutionRequest, SignedPacket};
+use crate::{EndpointFilter, PublicKey, Resolution, ResolutionRequest, SignedPacket};
 use bundle_packets::BundlePackets;
 
 /// A response could not be decoded or prove the requested resolution.
@@ -48,7 +48,7 @@ pub enum Error {
         /// Unauthenticated explanation supplied with an error bundle.
         relay: Option<RelayDiagnostic>,
     },
-    /// Local replay succeeded despite the relay reporting a failure.
+    /// Replay of the relay's unfiltered request succeeded despite its reported failure.
     #[error("error bundle resolves successfully (relay reported HTTP {}: {})", .0.status, .0.message)]
     ConflictingOutcome(RelayDiagnostic),
 }
@@ -120,14 +120,15 @@ impl ServiceClient {
     /// # Errors
     /// A missing owner packet yields [`Error::IncompleteBundle`], with the
     /// relay diagnostic when supplied. Other resolution errors propagate.
-    /// A locally successful replay of an error bundle conflicts with the
-    /// reported outcome.
+    /// An error bundle conflicts with a successful replay of the relay's
+    /// unfiltered request. A browser can still use a proven ICANN route when
+    /// the relay couldn't complete a direct endpoint's address lookup.
     pub fn accept_bundle(
         &mut self,
         bundle_request: BundleRequest,
         response: &[u8],
     ) -> Result<Resolution, Error> {
-        // Earlier schemas have a different candidate shape.
+        // The schema covers both the wire format and the signed packets needed for replay.
         let BundleHeader { schema } = serde_json::from_slice(response)?;
         if schema != BUNDLE_SCHEMA {
             return Err(Error::UnsupportedSchema(schema));
@@ -139,18 +140,45 @@ impl ServiceClient {
             )));
         }
         let packets = BundlePackets::verify(bundle.packets)?;
-        let result = crate::resolve_https_endpoints(&bundle_request.request, &packets);
-        let resolution = match (result, bundle.error) {
-            (Err(crate::Error::MissingPacket(key)), relay) => {
-                return Err(Error::IncompleteBundle { key, relay });
+        let request = bundle_request.request;
+        let resolution = match crate::resolve_https_endpoints(&request, &packets) {
+            Ok(resolution) => resolution,
+            Err(crate::Error::MissingPacket(key)) => {
+                return Err(Error::IncompleteBundle {
+                    key,
+                    relay: bundle.error,
+                });
             }
-            (Err(error), _) => return Err(error.into()),
-            (Ok(_), Some(relay)) => return Err(Error::ConflictingOutcome(relay)),
-            (Ok(resolution), None) => resolution,
+            Err(error) => return Err(error.into()),
         };
+        if let Some(relay) = bundle.error {
+            check_relay_error(request, &packets, relay, resolution.expires_at)?;
+        }
         self.packets.extend(packets.into_used());
         Ok(resolution)
     }
+}
+
+/// A relay error can coexist with a proven ICANN route when only a direct
+/// route failed. Recheck the hostname's deadline after the unfiltered replay.
+fn check_relay_error(
+    request: ResolutionRequest,
+    packets: &BundlePackets,
+    relay: RelayDiagnostic,
+    expires_at: Instant,
+) -> Result<(), Error> {
+    if request.endpoint_filter() != EndpointFilter::IcannOnly {
+        return Err(Error::ConflictingOutcome(relay));
+    }
+    // Track these packet reads separately from the evidence that will be cached.
+    let unfiltered = request.with_endpoint_filter(EndpointFilter::All);
+    if crate::resolve_https_endpoints(&unfiltered, &packets.clone()).is_ok() {
+        return Err(Error::ConflictingOutcome(relay));
+    }
+    if expires_at <= Instant::now() {
+        return Err(crate::Error::ExpiredRecord.into());
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -169,10 +197,65 @@ struct IncomingBundle {
 mod tests {
     use std::time::{Duration, SystemTime};
 
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use pkarr::{dns::rdata::SVCB, Keypair};
 
     use super::*;
     use crate::HttpProtocol;
+
+    #[test]
+    fn failed_unfiltered_replay_checks_the_hostname_proofs_own_deadline() {
+        let owner = Keypair::from_secret_key(&[1; 32]);
+        let host = Keypair::from_secret_key(&[2; 32]);
+        let target = host.to_z32();
+        let routing = SignedPacket::builder()
+            .https(
+                ".".try_into().unwrap(),
+                SVCB::new(1, target.as_str().try_into().unwrap()),
+                300,
+            )
+            .https(
+                ".".try_into().unwrap(),
+                SVCB::new(2, "cdn.example".try_into().unwrap()),
+                300,
+            )
+            .sign(&owner)
+            .unwrap();
+        let mut addresses = SignedPacket::builder()
+            .address(".".try_into().unwrap(), "192.0.2.1".parse().unwrap(), 60)
+            .sign(&host)
+            .unwrap();
+        addresses.set_last_seen(&(SystemTime::now() - Duration::from_secs(61)).into());
+        let packets = BundlePackets::verify(vec![
+            STANDARD.encode(routing.serialize()),
+            STANDARD.encode(addresses.serialize()),
+        ])
+        .unwrap();
+        let request = ResolutionRequest::new(
+            owner.to_z32().parse().unwrap(),
+            443,
+            vec![HttpProtocol::Http11],
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::resolve_https_endpoints(&request, &packets),
+            Err(crate::Error::ExpiredRecord)
+        ));
+        let browser = request.with_endpoint_filter(EndpointFilter::IcannOnly);
+        let hostname = crate::resolve_https_endpoints(&browser, &packets).unwrap();
+        let diagnostic = || RelayDiagnostic {
+            status: 502,
+            message: "expired record".into(),
+        };
+        check_relay_error(browser.clone(), &packets, diagnostic(), hostname.expires_at).unwrap();
+
+        // Model the hostname proof reaching its own deadline during conflict replay.
+        let elapsed_deadline = Instant::now();
+        assert!(matches!(
+            check_relay_error(browser, &packets, diagnostic(), elapsed_deadline),
+            Err(Error::Resolution(crate::Error::ExpiredRecord))
+        ));
+    }
 
     #[test]
     fn expired_cached_routing_failure_requests_a_fresh_bundle() {

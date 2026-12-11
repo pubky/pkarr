@@ -45,8 +45,10 @@ in preference order, and rejects missing or unknown fields.
 `ResolveBundle` carries the schema version, base64 packet strings, and a
 required `BundleResolution` summary. Create the summary with
 `BundleResolution::from(resolution)`. It contains the service, URL port,
-delegated TLS public key, and endpoint candidates. In schema 3, `candidates`
+delegated TLS public key, and endpoint candidates. In schema 4, `candidates`
 contains either an `https_records` list or one `address_fallback` object.
+Schema 4 requires the signed address packets for cross-key ServiceMode routes.
+Upgrade clients and relays together. Schema-3 relays could omit those packets.
 The `valid_until_unix_ms` field expresses expiry in Unix milliseconds on the
 relay's clock. Clients derive their own monotonic deadline from the packets
 to account for packet age during transport.
@@ -118,6 +120,13 @@ For advertised HTTPS endpoints:
   through DNS. While waiting for DNS, a client can try a signed hint from this
   endpoint's HTTPS record. Use the hostname for SNI and Web PKI verification
   even when connecting to a hinted address.
+
+For example, suppose key `K1` publishes `HTTPS 1 edge.K2 port=8443` at its
+apex. The resolver reads A/AAAA at exactly `edge.K2` in the packet signed
+by `K2`. It returns those addresses and any hints signed by `K1`, with port
+8443 and the raw TLS key of `K1`. HTTPS records in `K2`'s packet have no
+effect on this route. The address packet must be present and fresh for a
+direct lookup, and its expiry limits reuse. An ICANN-only lookup skips it.
 
 Requests default to `EndpointFilter::All`. A browser can request only hostname
 routes with `request.with_endpoint_filter(EndpointFilter::IcannOnly)`. Use

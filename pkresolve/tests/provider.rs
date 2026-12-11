@@ -21,9 +21,9 @@ use pkarr::{
 };
 use pkresolve::{
     resolve_https_endpoints, resolve_https_endpoints_async, resolve_service_bindings,
-    resolve_service_bindings_async, AsyncPacketProvider, EndpointCandidates, Error, HttpProtocol,
-    HttpsEndpoint, PacketProvider, PublicKey, ResolutionRequest, ServiceBindingResolution,
-    ServiceName, ServiceTarget,
+    resolve_service_bindings_async, AsyncPacketProvider, EndpointCandidates, EndpointTarget, Error,
+    HttpProtocol, HttpsEndpoint, PacketProvider, PublicKey, ResolutionRequest,
+    ServiceBindingResolution, ServiceName, ServiceTarget,
 };
 
 fn https_records(candidates: &EndpointCandidates) -> &[HttpsEndpoint] {
@@ -145,6 +145,147 @@ impl AsyncPacketProvider for TestProvider {
 
 fn binding(priority: u16, target: &str) -> SVCB<'_> {
     SVCB::new(priority, Name::new(target).unwrap())
+}
+
+#[test]
+fn service_mode_resolves_target_addresses_without_following_https_or_changing_tls_key() {
+    let identity = key(1);
+    let router = key(2);
+    let host = key(3);
+    let target = format!("edge.{}", host.to_z32());
+    let owner = Name::new(".").unwrap();
+    let edge_ip = "2001:db8::1".parse().unwrap();
+    let root_ip = "192.0.2.10".parse().unwrap();
+    let hint = std::net::Ipv4Addr::new(192, 0, 2, 20);
+    let mut edge_route = binding(1, &target).with_param(SVCParam::Port(8443));
+    edge_route.set_ipv4hint(&[hint.into()]);
+    let packets = [
+        proof(
+            SignedPacket::builder().https(owner.clone(), binding(0, &router.to_z32()), 300),
+            &identity,
+        ),
+        proof(
+            SignedPacket::builder()
+                .https(owner.clone(), binding(10, &host.to_z32()), 300)
+                .https(owner.clone(), edge_route, 300),
+            &router,
+        ),
+        proof(
+            SignedPacket::builder()
+                .address(owner.clone(), root_ip, 60)
+                .address(Name::new("EdGe").unwrap(), edge_ip, 60)
+                .https(Name::new("edge").unwrap(), binding(0, "."), 60)
+                .https(owner, binding(1, "wrong.example"), 60),
+            &host,
+        ),
+    ];
+    let source = TestProvider::new(&packets);
+    let cache = packet_cache(packets.to_vec());
+    let req = request(&identity);
+    for result in [
+        resolve_https_endpoints(&req, &cache).unwrap(),
+        block_on(resolve_https_endpoints_async(&req, &source)).unwrap(),
+    ] {
+        assert_eq!(result.service, *req.service());
+        assert_eq!(result.tls_public_key, router.public_key());
+        let endpoints = https_records(&result.candidates);
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(
+            endpoints[0].target,
+            EndpointTarget::DirectTls(vec![edge_ip, hint.into()])
+        );
+        assert_eq!(endpoints[0].port.get(), 8443);
+        assert_eq!(
+            endpoints[1].target,
+            EndpointTarget::DirectTls(vec![root_ip])
+        );
+        assert_eq!(endpoints[1].port.get(), 443);
+        assert!(result.expires_at <= std::time::Instant::now() + Duration::from_secs(60));
+    }
+    assert_eq!(
+        source.requested(),
+        [
+            identity.public_key(),
+            router.public_key(),
+            host.public_key()
+        ]
+    );
+
+    let mut missing = cache;
+    missing.remove(&host.public_key());
+    assert!(matches!(resolve_https_endpoints(&req, &missing),
+        Err(Error::MissingPacket(key)) if *key == host.public_key()));
+    let mut expired = packets[2].clone();
+    expired.set_last_seen(&(now() - Duration::from_secs(61)).into());
+    missing.insert(host.public_key(), Arc::new(expired));
+    assert!(matches!(
+        resolve_https_endpoints(&req, &missing),
+        Err(Error::ExpiredRecord)
+    ));
+}
+
+#[test]
+fn address_cname_stops_lookup_as_soon_as_its_packet_is_available() {
+    let router = key(1);
+    let host = key(2);
+    let missing = key(3);
+    let apex = Name::new(".").unwrap();
+    let cname = |builder: SignedPacketBuilder| {
+        builder.cname(
+            Name::new("edge").unwrap(),
+            Name::new("alias.example").unwrap(),
+            300,
+        )
+    };
+    for address_owner in [&router, &host] {
+        let edge = format!("edge.{}", address_owner.to_z32());
+        let routes = SignedPacket::builder()
+            .https(apex.clone(), binding(1, &edge), 300)
+            .https(apex.clone(), binding(2, &missing.to_z32()), 300);
+        let (packets, expected_lookups) = if address_owner.public_key() == router.public_key() {
+            (
+                vec![proof(cname(routes), &router)],
+                vec![router.public_key()],
+            )
+        } else {
+            (
+                vec![
+                    proof(routes, &router),
+                    proof(cname(SignedPacket::builder()), &host),
+                ],
+                vec![router.public_key(), host.public_key()],
+            )
+        };
+        let source = TestProvider::new(&packets);
+        let request = request(&router);
+        for result in [
+            resolve_https_endpoints(&request, &packet_cache(packets)),
+            block_on(resolve_https_endpoints_async(&request, &source)),
+        ] {
+            assert!(matches!(result, Err(Error::Unsupported("routing CNAME"))));
+        }
+        assert_eq!(source.requested(), expected_lookups);
+    }
+}
+
+#[test]
+fn a_service_target_within_the_routing_packet_needs_no_second_lookup() {
+    let owner = key(1);
+    let edge = format!("edge.{}", owner.to_z32());
+    let ip = "192.0.2.1".parse().unwrap();
+    let packet = proof(
+        SignedPacket::builder()
+            .https(Name::new(".").unwrap(), binding(1, &edge), 300)
+            .address(Name::new("edge").unwrap(), ip, 300),
+        &owner,
+    );
+    let provider = TestProvider::new(&[packet]);
+    let result = block_on(resolve_https_endpoints_async(&request(&owner), &provider)).unwrap();
+    assert_eq!(
+        https_records(&result.candidates)[0].target,
+        EndpointTarget::DirectTls(vec![ip])
+    );
+    assert_eq!(provider.requested(), [owner.public_key()]);
 }
 
 #[test]

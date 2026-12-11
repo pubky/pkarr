@@ -8,8 +8,10 @@ use super::Error;
 use crate::{PacketProvider, PublicKey, SignedPacket};
 
 /// Tracks which verified packets the resolver reads during this replay.
+#[derive(Clone)]
 pub(super) struct BundlePackets(HashMap<PublicKey, BundlePacket>);
 
+#[derive(Clone)]
 struct BundlePacket {
     packet: Arc<SignedPacket>,
     used: Cell<bool>,

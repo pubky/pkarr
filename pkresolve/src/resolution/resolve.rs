@@ -5,15 +5,16 @@ use crate::{AsyncPacketProvider, Error, PacketProvider, ServiceName};
 use super::{
     binding_records::BindingType,
     routing::https_record_name,
-    traversal::{lookup, lookup_async},
+    traversal::{lookup, lookup_async, required_packet},
     Resolution, ResolutionRequest, ServiceBindingResolution,
 };
 
 /// Resolve HTTPS endpoints for the original service name and URL port.
 /// The provider supplies the validated packet and owns caching, proof collection,
 /// and I/O timeouts. The result expires at the earliest packet deadline in the
-/// alias chain. Check `expires_at` before reusing the result.
-/// Traversal visits at most 32 names and rejects loops.
+/// alias chain and any ServiceMode address lookups. Check `expires_at` before
+/// reusing the result.
+/// Alias traversal visits at most 32 names and rejects loops.
 /// This function calls the provider synchronously and needs no async runtime.
 /// Use [`resolve_https_endpoints_async`] for an asynchronous packet source.
 ///
@@ -29,7 +30,13 @@ pub fn resolve_https_endpoints(
     request: &ResolutionRequest,
     provider: &(impl PacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
-    lookup(https_record_name(request)?, BindingType::Https, provider)?.https_endpoints(request)
+    let terminal = lookup(https_record_name(request)?, BindingType::Https, provider)?;
+    let mut lookup = terminal.https_lookup(request)?;
+    for key in lookup.address_keys() {
+        let packet = required_packet(&key, provider.get_packet(&key))?;
+        lookup.add_address_packet(&key, &packet)?;
+    }
+    lookup.finish()
 }
 
 /// Resolve HTTPS endpoints using an asynchronous packet source.
@@ -42,9 +49,13 @@ pub async fn resolve_https_endpoints_async(
     request: &ResolutionRequest,
     provider: &(impl AsyncPacketProvider + ?Sized),
 ) -> Result<Resolution, Error> {
-    lookup_async(https_record_name(request)?, BindingType::Https, provider)
-        .await?
-        .https_endpoints(request)
+    let terminal = lookup_async(https_record_name(request)?, BindingType::Https, provider).await?;
+    let mut lookup = terminal.https_lookup(request)?;
+    for key in lookup.address_keys() {
+        let packet = required_packet(&key, provider.get_packet(&key).await)?;
+        lookup.add_address_packet(&key, &packet)?;
+    }
+    lookup.finish()
 }
 
 /// Look up SVCB bindings at an exact name in a Pubky namespace.

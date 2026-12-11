@@ -668,6 +668,28 @@ fn filters_keep_the_selected_records_addresses_and_protocols() {
 }
 
 #[test]
+fn icann_only_skips_a_same_signer_address_target_with_a_cname() {
+    let owner = key(1);
+    let edge = format!("edge.{}", owner.to_z32());
+    let packets = [SignedPacket::builder()
+        .https(name("."), SVCB::new(1, name(&edge)), TTL)
+        .https(name("."), SVCB::new(2, name("cdn.example")), TTL)
+        .cname(name("edge"), name("alias.example"), TTL)
+        .sign(&owner)
+        .unwrap()];
+    let browser = request(&owner).with_endpoint_filter(EndpointFilter::IcannOnly);
+    let result = resolve(&browser, &packets).unwrap();
+    let endpoints = https_records(&result.candidates);
+    assert_eq!(endpoints.len(), 1);
+    assert!(matches!(&endpoints[0].target,
+        EndpointTarget::Icann { hostname, .. } if hostname == "cdn.example"));
+    assert!(matches!(
+        resolve(&request(&owner), &packets),
+        Err(Error::Unsupported("routing CNAME"))
+    ));
+}
+
+#[test]
 fn a_filter_cannot_hide_a_malformed_direct_record() {
     let owner = key(1);
     let packet = SignedPacket::builder()
@@ -735,7 +757,8 @@ fn icann_routes_use_compatible_hostnames_in_priority_order() {
     incompatible.set_no_default_alpn();
     incompatible.set_alpn(&["h3".try_into().unwrap()]);
     let packet = proof(builder.https(name("."), incompatible, TTL), &owner, 0, 0);
-    let result = resolve(&request(&owner), &[packet]).unwrap();
+    let browser = request(&owner).with_endpoint_filter(EndpointFilter::IcannOnly);
+    let result = resolve(&browser, &[packet]).unwrap();
     let targets: Vec<_> = https_records(&result.candidates)
         .iter()
         .map(|ep| ep.target.clone())

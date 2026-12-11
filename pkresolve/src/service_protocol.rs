@@ -14,7 +14,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::{EndpointCandidates, Resolution};
 
 /// Supported packet bundle schema version.
-pub const BUNDLE_SCHEMA: u32 = 3;
+pub const BUNDLE_SCHEMA: u32 = 4;
 
 /// JSON response containing the packets and a required resolution summary.
 /// Deserialization does not validate the schema or packet contents.

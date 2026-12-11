@@ -74,7 +74,7 @@ fn deserialization_rejects_invalid_requests() {
 #[test]
 fn bundle_preserves_wire_format_and_ignores_unknown_fields() {
     let original = json!({
-        "schema": 3,
+        "schema": 4,
         "packets": ["first", "second"],
         "resolution": {
             "service": service_name(),

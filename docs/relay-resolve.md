@@ -38,7 +38,7 @@ A successful response has status `200`, content type `application/json`, and
 
 ```json
 {
-  "schema": 3,
+  "schema": 4,
   "packets": ["<base64-encoded native signed packet>"],
   "resolution": {
     "service": "app.<key>",
@@ -92,7 +92,8 @@ host authenticates the TLS peer when it connects.
 
 The endpoint delegates routing decisions to PKResolve's implementation:
 
-- Same-name HTTPS ServiceMode records, with signed addresses or address hints.
+- HTTPS ServiceMode routes using signed A/AAAA at the exact Pubky target,
+  address hints from the routing record, or both.
 - HTTP/1.1 and HTTP/2, with direct raw-key TLS authentication using the
   final routing owner's public key.
 - Direct address fallback when the applicable HTTPS record is absent.
@@ -104,7 +105,7 @@ reported as `tls_public_key`. Direct routes retain the original HTTP authority a
 Loops and chains longer than 32 names are rejected. Multiple aliases select
 the first in signed packet order so clients can reproduce the resolution. Alias parameters are ignored.
 
-Schema 3 uses one of two forms for `candidates`. The `https_records` list
+Schema 4 uses one of two forms for `candidates`. The `https_records` list
 contains advertised endpoints in ascending signed priority. Equal priorities
 retain signed packet order. The `address_fallback` form contains one direct
 TLS route. For example, an A-only packet can produce this field:
@@ -123,8 +124,13 @@ TLS route. For example, an A-only packet can produce this field:
 For fallback, connect on the original URL port and offer the protocols from
 the request during the TLS handshake.
 Authenticate it with the original service as SNI and the final routing owner's
-raw key. Clients and relays must agree on the schema. Schema 2 encoded
-`candidates` as a bare list and cannot represent an address fallback.
+raw key.
+
+Clients and relays must agree on the schema. Schema 4 requires
+proof from every Pubky key consulted for ServiceMode target addresses. A
+schema-3 relay could skip those targets and omit their packets from a
+successful bundle. Schema-4 clients reject schema-3 bundles before replay.
+Schema 2 used a bare candidate list and could only describe HTTPS records.
 
 For entries in `https_records`:
 
@@ -157,6 +163,8 @@ body parsing, in addition to the existing 30-second request body deadline.
 Each traversal may request up to 32 distinct owner keys, bounding lookup work
 and bundle size. Failed lookups count toward this limit. Repeated lookups of
 the same key return the same result without consuming another slot.
+If a required address target contains a CNAME, lookup stops when the
+resolver reads that packet, before requesting further address packets.
 
 ## Errors
 
@@ -167,7 +175,7 @@ times out fetching its target returns HTTP 504 with this body.
 
 ```json
 {
-  "schema": 3,
+  "schema": 4,
   "packets": ["<base64-encoded signed alias packet>"],
   "error": { "status": 504, "message": "resolution timed out" }
 }
@@ -182,8 +190,11 @@ bundle and is `None` for a success bundle. The signed alias establishes which
 owner to look up next. Only the relay reports the timeout. The unsigned
 `last_seen` observation and the client's clock also affect expiry checks.
 
-Failed bundles leave the client cache unchanged. If the relay obtains no
-packets, the response uses the ordinary HTTP error body, which may be empty.
+An ICANN-only client can verify a hostname from an error bundle when the
+relay failed to retrieve a separate direct target's address packet. A
+successful local replay caches the packets used for that hostname. Failed
+replay leaves the cache unchanged. If the relay obtains no packets, the
+response uses the ordinary HTTP error body, which may be empty.
 
 ### HTTP status codes
 
