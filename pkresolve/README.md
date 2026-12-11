@@ -100,9 +100,10 @@ Match `resolution.candidates` to determine how the route was discovered:
   endpoints in ascending signed priority across both target types. Equal
   priorities have equal preference.
 - `EndpointCandidates::AddressFallback(endpoint)` contains one direct TLS
-  route. Try its signed A/AAAA addresses at the URL port. Offer the client's
-  requested protocols, use the original service as SNI and HTTP authority,
-  and verify the peer against `resolution.tls_public_key`.
+  route. Try its signed A/AAAA addresses at the URL port. Use the original
+  service as SNI and HTTP authority and verify `resolution.tls_public_key`.
+  Address fallback requires HTTP/1.1 or HTTP/2. An HTTP/3-only request
+  returns `NoCompatibleEndpoint` because addresses alone do not advertise QUIC.
 - `EndpointCandidates::DnsAlias { hostname }` delegates HTTPS discovery and
   Web PKI authentication to the signed hostname. Query HTTPS in public DNS
   at that exact absolute name, including for nondefault URL ports. Use the
@@ -119,7 +120,12 @@ name. For `https://blog.<key>:8443`, look up HTTPS at
 After an alias, use addresses at the exact final alias target. Incompatible
 or disabled HTTPS records prevent fallback. `IcannOnly` excludes this route.
 
-For advertised HTTPS endpoints:
+Include `HttpProtocol::Http3` in the request if your client can connect over
+QUIC. An endpoint lists `Http3` only when its HTTPS record advertises `h3`.
+Use QUIC over UDP for `h3` and TLS over TCP for `h2` or `http/1.1`.
+For direct HTTP/3 connections, the QUIC client must verify the raw TLS key.
+
+Authenticate each advertised endpoint according to its target type.
 
 - For `EndpointTarget::DirectTls(addresses)`, connect to a signed address or
   hint. Use the original service as HTTP authority and SNI, and verify
@@ -155,7 +161,10 @@ For example, if `K1 HTTPS 0 example.com.` is signed by `K1` and public DNS
 answers `example.com. HTTPS 1 edge.example.net. port=8443`, connect to
 `edge.example.net`'s addresses on port 8443 and verify `example.com`.
 Selecting the Web PKI identity this way is a Pubky delegation convention.
-Routing CNAMEs in signed packets, ECH, and HTTP/3 are unsupported.
+The resolver ignores all service parameters on HTTPS AliasMode records,
+including `mandatory=ech`. On HTTPS ServiceMode records, it ignores optional
+Encrypted ClientHello (`ech`) configuration and skips records that require it.
+Routing CNAMEs in signed packets are unsupported.
 
 Run the mixed ServiceMode example from the repository root:
 

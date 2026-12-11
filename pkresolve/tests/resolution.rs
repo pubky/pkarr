@@ -355,6 +355,32 @@ fn address_fallback_uses_distinct_apex_addresses() {
 }
 
 #[test]
+fn address_fallback_requires_a_tcp_protocol() {
+    let owner = key(1);
+    let packet = proof(
+        SignedPacket::builder().address(name("."), "203.0.113.10".parse().unwrap(), TTL),
+        &owner,
+        0,
+        0,
+    );
+    let packets = [packet];
+    let h3_only = ResolutionRequest::new(service(&owner), 443, vec![HttpProtocol::Http3]).unwrap();
+    assert!(matches!(
+        resolve(&h3_only, &packets),
+        Err(Error::NoCompatibleEndpoint)
+    ));
+
+    for tcp in [HttpProtocol::Http2, HttpProtocol::Http11] {
+        let mixed =
+            ResolutionRequest::new(service(&owner), 443, vec![HttpProtocol::Http3, tcp]).unwrap();
+        assert!(matches!(
+            resolve(&mixed, &packets).unwrap().candidates,
+            EndpointCandidates::AddressFallback(_)
+        ));
+    }
+}
+
+#[test]
 fn address_fallback_on_a_nondefault_port_uses_the_url_host() {
     let origin = key(1);
     let req = ResolutionRequest::new(
@@ -425,20 +451,32 @@ fn address_fallback_after_an_alias_uses_the_exact_target_and_its_signer() {
 }
 
 #[test]
-fn incompatible_https_records_prevent_address_fallback() {
+fn h3_only_record_requires_http3_even_with_signed_addresses() {
     let alice = key(1);
-    let addresses =
-        SignedPacket::builder().address(name("."), "203.0.113.10".parse().unwrap(), TTL);
-    let mut svc = route(1, 443);
+    let address = "203.0.113.10".parse().unwrap();
+    let mut svc = SVCB::new(1, name("."));
+    svc.set_port(8443);
     svc.set_alpn(&["h3".try_into().unwrap()]);
     svc.set_no_default_alpn();
+    let packet = proof(
+        SignedPacket::builder()
+            .address(name("."), address, TTL)
+            .https(name("."), svc, TTL),
+        &alice,
+        0,
+        0,
+    );
     assert!(matches!(
-        resolve(
-            &request(&alice),
-            &[proof(addresses.https(name("."), svc, TTL), &alice, 0, 0)]
-        ),
+        resolve(&request(&alice), std::slice::from_ref(&packet)),
         Err(Error::NoCompatibleEndpoint)
     ));
+    let req = ResolutionRequest::new(service(&alice), 443, vec![HttpProtocol::Http3]).unwrap();
+    let result = resolve(&req, &[packet]).unwrap();
+    let endpoint = &https_records(&result.candidates)[0];
+    assert_eq!(endpoint.protocols, [HttpProtocol::Http3]);
+    assert_eq!(endpoint.target, EndpointTarget::DirectTls(vec![address]));
+    assert_eq!(endpoint.port.get(), 8443);
+    assert_eq!(result.tls_public_key, Some(alice.public_key()));
 }
 
 #[test]

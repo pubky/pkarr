@@ -19,7 +19,7 @@ fn request_json() -> Value {
     json!({
         "service": service_name(),
         "url_port": 8443,
-        "supported_alpn": ["h2", "http/1.1"],
+        "supported_alpn": ["h3", "h2", "http/1.1"],
     })
 }
 
@@ -28,14 +28,18 @@ fn validation_preserves_protocol_order_and_normalizes_service() {
     let original = request_json();
     let mut input = original.clone();
     input["service"] = json!(format!("{}.", service_name().to_ascii_uppercase()));
-    input["supported_alpn"] = json!(["h2", "http/1.1", "h2"]);
+    input["supported_alpn"] = json!(["h3", "h2", "http/1.1", "h2"]);
     let wire: ResolveRequest = serde_json::from_value(input).unwrap();
     assert_eq!(serde_json::to_value(&wire).unwrap(), original);
     let validated = ResolutionRequest::from(wire);
     assert_eq!(validated.endpoint_filter(), EndpointFilter::All);
     assert_eq!(
         validated.supported_protocols(),
-        &[HttpProtocol::Http2, HttpProtocol::Http11]
+        &[
+            HttpProtocol::Http3,
+            HttpProtocol::Http2,
+            HttpProtocol::Http11
+        ]
     );
     assert_eq!(
         serde_json::to_value(ResolveRequest::from(&validated)).unwrap(),
@@ -51,7 +55,7 @@ fn deserialization_rejects_invalid_requests() {
         ("url_port", json!(-1)),
         ("url_port", json!(65536)),
         ("supported_alpn", json!([])),
-        ("supported_alpn", json!(["h3"])),
+        ("supported_alpn", json!(["unknown"])),
     ] {
         let mut invalid = request_json();
         invalid[field] = value;

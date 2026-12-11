@@ -24,8 +24,10 @@
 //! for the next SVCB query in public DNS.
 //!
 //! A public HTTPS alias delegates DNS discovery and Web PKI authentication
-//! to its signed hostname. Routing CNAMEs in signed packets, ECH, and HTTP/3
-//! are unsupported.
+//! to its signed hostname. The resolver ignores all service parameters on
+//! HTTPS AliasMode records, including `mandatory=ech`. On HTTPS ServiceMode
+//! records, it ignores optional Encrypted ClientHello (`ech`) configuration
+//! and skips records that require it. Routing CNAMEs in signed packets are unsupported.
 
 mod error;
 mod provider;

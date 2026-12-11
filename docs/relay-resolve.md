@@ -25,8 +25,8 @@ the service owner's canonical z-base-32 public key:
   are not accepted. ASCII case and one trailing root dot are normalized.
 - `url_port` is the original URL port, from 1 through 65535. For ports other
   than 443, PKResolve looks up `_<port>._https.<service>`.
-- `supported_alpn` must contain at least one of `h2` and `http/1.1`, in client
-  preference order. Other protocols are rejected; duplicates are removed.
+- `supported_alpn` lists one or more of `h3`, `h2`, and `http/1.1` in client
+  preference order. The relay rejects unknown protocols and removes duplicates.
 
 All fields are required. Unknown fields are rejected. The request body limit
 is 1,104 bytes, shared with ordinary relay requests.
@@ -94,8 +94,8 @@ The endpoint delegates routing decisions to PKResolve's implementation:
 
 - HTTPS ServiceMode routes using signed A/AAAA at the exact Pubky target,
   address hints from the routing record, or both.
-- HTTP/1.1 and HTTP/2, with direct raw-key TLS authentication using the
-  final routing owner's public key.
+- HTTP/1.1 and HTTP/2 over TCP, and HTTP/3 over QUIC when the client requests
+  `h3` and the HTTPS record advertises it.
 - Direct address fallback when the applicable HTTPS record is absent.
 
 HTTPS AliasMode follows exact target names within Pubky namespaces. Every
@@ -103,7 +103,8 @@ packet used is included in the bundle, and the earliest packet expiry limits
 the result. Within Pubky, aliases delegate TLS to the final routing owner,
 reported as `tls_public_key`. Direct routes retain the original HTTP authority and SNI.
 Loops and chains longer than 32 names are rejected. Multiple aliases select
-the first in signed packet order so clients can reproduce the resolution. Alias parameters are ignored.
+the first in signed packet order so clients can reproduce the resolution.
+The relay ignores all service parameters on an alias, including `mandatory=ech`.
 
 Schema 5 adds a third form for `candidates`. For a signed
 `K1 HTTPS 0 example.com.` record, the relay returns
@@ -129,10 +130,10 @@ TLS route. For example, an A-only packet can produce this field:
 }
 ```
 
-For fallback, connect on the original URL port and offer the protocols from
-the request during the TLS handshake.
-Authenticate it with the original service as SNI and the final routing owner's
-raw key.
+For fallback, connect to a signed IP address on the original URL port.
+Send only the original service hostname as TLS SNI and verify the peer
+using the final routing owner's raw public key. Address fallback requires `h2` or
+`http/1.1` in the request. An `h3`-only request returns `NoCompatibleEndpoint`.
 
 Clients and relays must agree on the schema. Schema 4 requires
 proof from every Pubky key consulted for ServiceMode target addresses. A
@@ -151,7 +152,9 @@ For entries in `https_records`:
 The relay returns all compatible target kinds. On local replay, the client
 applies its endpoint filter. The relay request body is the same for all filters.
 
-Routing CNAMEs in signed packets, ECH, and HTTP/3 are unsupported. Separate TLS delegation records are ignored.
+On HTTPS ServiceMode records, the relay ignores optional Encrypted ClientHello
+(`ech`) configuration and skips records that require it. Routing CNAMEs in
+signed packets are unsupported. Separate TLS delegation records are ignored.
 
 Lookups use the relay's existing LMDB cache and `CacheFirst` policy, including
 its configured minimum and maximum TTLs. Cache misses and entries expired

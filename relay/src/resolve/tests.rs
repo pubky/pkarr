@@ -284,7 +284,7 @@ async fn invalid_requests_are_rejected_before_lookup() {
         ("service", json!("https://invalid")),
         ("url_port", json!(0)),
         ("supported_alpn", json!([])),
-        ("supported_alpn", json!(["h3"])),
+        ("supported_alpn", json!(["unknown"])),
     ] {
         let mut invalid = body(&keypair);
         invalid[field] = value;
@@ -390,6 +390,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     let keypair = Keypair::random();
     let mut direct = SVCB::new(10, ".".try_into().unwrap());
     direct.set_port(6287);
+    direct.set_alpn(&["h3".try_into().unwrap()]);
     let address: Ipv4Addr = "34.65.156.171".parse().unwrap();
     direct.set_ipv4hint(&[address.into()]);
     let packet = SignedPacket::builder()
@@ -406,7 +407,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     let request = ResolutionRequest::new(
         keypair.to_z32().parse().unwrap(),
         443,
-        vec![HttpProtocol::Http2, HttpProtocol::Http11],
+        vec![HttpProtocol::Http3, HttpProtocol::Http11],
     )
     .unwrap();
     let mut client = ServiceClient::default();
@@ -440,6 +441,7 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
         }
     );
     assert_eq!(icann[0].port.get(), 443);
+    assert_eq!(icann[0].protocols, [HttpProtocol::Http11]);
     let direct = client.accept_bundle(direct_fetch, &bytes).unwrap();
     let Preparation::Ready(cached) = client.prepare(direct_request).unwrap() else {
         panic!("direct endpoints should resolve from the same cached packet");
@@ -449,6 +451,10 @@ async fn one_bundle_serves_icann_and_direct_lookups() {
     assert_eq!(direct_endpoints.len(), 1);
     assert_eq!(advertised[1], direct_endpoints[0]);
     assert_eq!(direct_endpoints[0].port.get(), 6287);
+    assert_eq!(
+        direct_endpoints[0].protocols,
+        [HttpProtocol::Http3, HttpProtocol::Http11]
+    );
     assert_eq!(
         direct_endpoints[0].target,
         EndpointTarget::DirectTls(vec![IpAddr::V4(address)])

@@ -7,7 +7,7 @@ use crate::{
     Error, PublicKey, ServiceName,
 };
 
-/// Supported TCP HTTP application protocols. HTTP/3 needs a separate policy.
+/// HTTP protocols a client can use for an HTTPS endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "service-protocol",
@@ -20,6 +20,9 @@ pub enum HttpProtocol {
     /// HTTP/2 over TLS.
     #[cfg_attr(feature = "service-protocol", serde(rename = "h2"))]
     Http2,
+    /// HTTP/3 over QUIC (UDP).
+    #[cfg_attr(feature = "service-protocol", serde(rename = "h3"))]
+    Http3,
 }
 
 impl HttpProtocol {
@@ -28,6 +31,7 @@ impl HttpProtocol {
         match self {
             Self::Http11 => "http/1.1",
             Self::Http2 => "h2",
+            Self::Http3 => "h3",
         }
     }
 }
@@ -103,9 +107,8 @@ pub enum EndpointCandidates {
 }
 
 /// A direct TLS route using A/AAAA records. Use the original service as SNI
-/// and authenticate the peer with [`Resolution::tls_public_key`]. Offer
-/// the protocols from [`ResolutionRequest::supported_protocols`](super::ResolutionRequest::supported_protocols)
-/// during the TLS handshake.
+/// and authenticate the peer with [`Resolution::tls_public_key`]. Address
+/// records alone do not advertise HTTP/3 support.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "service-protocol",

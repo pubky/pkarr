@@ -45,7 +45,7 @@ flowchart TD
    [Entry points][drivers] · [Traversal state][traversal]
 4. **Endpoint selection.** An HTTPS AliasMode record names the next
    service to inspect. A ServiceMode record describes a connection. The
-   resolver selects records compatible with HTTP/1.1 or HTTP/2, combines
+   resolver selects records compatible with the client's HTTP protocols, combines
    signed addresses and address hints, and returns candidates in priority
    order. For a Pubky ServiceMode target, it reads A/AAAA at the exact target
    in that key's packet. The HTTPS record supplies the port and protocols.

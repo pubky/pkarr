@@ -233,7 +233,11 @@ fn address_fallback(
     owner: &ServiceName,
     packet: &SignedPacket,
 ) -> Result<DirectAddressEndpoint, Error> {
-    if request.endpoint_filter() == EndpointFilter::IcannOnly {
+    let supports_tcp = request
+        .supported_protocols()
+        .iter()
+        .any(|protocol| matches!(protocol, HttpProtocol::Http11 | HttpProtocol::Http2));
+    if request.endpoint_filter() == EndpointFilter::IcannOnly || !supports_tcp {
         return Err(Error::NoCompatibleEndpoint);
     }
     let addresses = signed_addresses(packet, owner)?;
