@@ -28,7 +28,7 @@ RUN strip target/release/pkarr-relay
 # ========================
 # Runtime Stage
 # ========================
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Install runtime dependencies (only ca-certificates)
 RUN apk add --no-cache ca-certificates
