@@ -1,7 +1,7 @@
 use axum::{http::HeaderMap, response::IntoResponse};
 use http::{
     header::{self, InvalidHeaderValue},
-    StatusCode,
+    HeaderValue, StatusCode,
 };
 use httpdate::HttpDate;
 use pkarr::{SignedPacket, StoredNodeCount, Timestamp, PKARR_DHT_STORED_NODES};
@@ -20,7 +20,7 @@ impl IntoResponse for PutResponse {
     fn into_response(self) -> axum::response::Response {
         (
             StatusCode::NO_CONTENT,
-            [(PKARR_DHT_STORED_NODES, self.stored_on.to_string())],
+            [(PKARR_DHT_STORED_NODES, HeaderValue::from(self.stored_on))],
         )
             .into_response()
     }

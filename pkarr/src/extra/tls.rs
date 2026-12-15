@@ -8,7 +8,7 @@ use futures_lite::{pin, stream::block_on};
 use rustls::{
     client::danger::{DangerousClientConfigBuilder, ServerCertVerified, ServerCertVerifier},
     crypto::ring::sign::any_eddsa_type,
-    crypto::{verify_tls13_signature_with_raw_key, WebPkiSupportedAlgorithms},
+    crypto::{verify_tls13_signature_with_raw_key, CryptoProvider, WebPkiSupportedAlgorithms},
     pki_types::CertificateDer,
     pki_types::SubjectPublicKeyInfoDer,
     server::AlwaysResolvesServerRawPublicKeys,
@@ -150,8 +150,13 @@ impl From<Client> for rustls::ClientConfig {
     }
 }
 
+#[allow(deprecated, reason = "Keep TLS-only builds independent of aws-lc-rs")]
+fn ring_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn create_client_config_with_ring() -> DangerousClientConfigBuilder {
-    rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+    rustls::ClientConfig::builder_with_provider(ring_provider())
         .with_safe_default_protocol_versions()
         .expect("version supported by ring")
         .dangerous()
@@ -185,7 +190,7 @@ impl Keypair {
         let cert_resolver =
             AlwaysResolvesServerRawPublicKeys::new(self.to_rpk_certified_key().into());
 
-        ServerConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+        ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .expect("version supported by ring")
             .with_no_client_auth()

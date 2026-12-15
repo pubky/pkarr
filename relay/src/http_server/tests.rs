@@ -458,7 +458,8 @@ async fn header_identity_is_required_on_all_routes_without_rate_limits() {
                 .header("x-forwarded-for", "198.51.100.1")
                 .header("cf-connecting-ip", "198.51.100.1");
             for value in &values {
-                request = request.header("x-real-ip", *value);
+                // Send non-ASCII bytes so the relay gets to reject them.
+                request = request.header("x-real-ip", value.as_bytes());
             }
             let response = request.send().await.unwrap();
             assert_eq!(

@@ -48,11 +48,10 @@ impl Error {
             StatusCode::NOT_FOUND,
             format!("DHT mutable item at seq {seq} is not a valid signed packet"),
         );
-        error.headers.get_or_insert_default().insert(
-            PKARR_INVALID_SIGNED_PACKET_SEQ,
-            HeaderValue::from_str(&seq.to_string())
-                .expect("i64 string is a valid HTTP header value"),
-        );
+        error
+            .headers
+            .get_or_insert_default()
+            .insert(PKARR_INVALID_SIGNED_PACKET_SEQ, HeaderValue::from(seq));
         error
     }
 }
