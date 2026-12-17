@@ -6,15 +6,15 @@ use std::{fmt::Debug, sync::Arc};
 use ed25519_dalek::pkcs8::{Document, EncodePrivateKey, EncodePublicKey};
 use futures_lite::{pin, stream::block_on};
 use rustls::{
-    client::danger::{DangerousClientConfigBuilder, ServerCertVerified, ServerCertVerifier},
-    crypto::ring::sign::any_eddsa_type,
-    crypto::{verify_tls13_signature_with_raw_key, CryptoProvider, WebPkiSupportedAlgorithms},
+    client::danger::{ServerCertVerified, ServerCertVerifier},
+    crypto::{aws_lc_rs, verify_tls13_signature_with_raw_key, WebPkiSupportedAlgorithms},
     pki_types::CertificateDer,
     pki_types::SubjectPublicKeyInfoDer,
     server::AlwaysResolvesServerRawPublicKeys,
     sign::CertifiedKey,
     CertificateError, ServerConfig, SignatureScheme,
 };
+use webpki::aws_lc_rs::ED25519;
 
 use crate::{Client, Keypair, PublicKey};
 
@@ -25,8 +25,8 @@ use crate::{Client, Keypair, PublicKey};
 pub struct CertVerifier(Client);
 
 static SUPPORTED_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
-    all: &[webpki::ring::ED25519],
-    mapping: &[(SignatureScheme::ED25519, &[webpki::ring::ED25519])],
+    all: &[ED25519],
+    mapping: &[(SignatureScheme::ED25519, &[ED25519])],
 };
 
 impl ServerCertVerifier for CertVerifier {
@@ -137,36 +137,29 @@ impl From<Client> for CertVerifier {
 }
 
 impl From<Client> for rustls::ClientConfig {
-    /// Creates a [rustls::ClientConfig] that uses [rustls::crypto::ring::default_provider()]
-    /// and no client auth and follows the [tls for pkarr domains](https://github.com/pubky/pkarr/blob/main/design/tls.md) spec.
+    /// Creates a [rustls::ClientConfig] using [aws_lc_rs::default_provider()]
+    /// and [TLS for Pkarr domains](https://github.com/pubky/pkarr/blob/main/design/tls.md)
+    /// without client authentication.
     ///
-    /// If you want more control, create a [CertVerifier] from this [Client] to use as a [custom certificate verifier][DangerousClientConfigBuilder::with_custom_certificate_verifier].
+    /// For more control, use [CertVerifier] as a
+    /// [custom certificate verifier][rustls::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier].
     fn from(client: Client) -> Self {
         let verifier: CertVerifier = client.into();
 
-        create_client_config_with_ring()
+        rustls::ClientConfig::builder_with_provider(aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the default TLS versions")
+            .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth()
     }
-}
-
-#[allow(deprecated, reason = "Keep TLS-only builds independent of aws-lc-rs")]
-fn ring_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
-fn create_client_config_with_ring() -> DangerousClientConfigBuilder {
-    rustls::ClientConfig::builder_with_provider(ring_provider())
-        .with_safe_default_protocol_versions()
-        .expect("version supported by ring")
-        .dangerous()
 }
 
 impl Keypair {
     /// Return a RawPublicKey certified key according to [RFC 7250](https://tools.ietf.org/html/rfc7250)
     /// useful to use with [rustls::ConfigBuilder::with_cert_resolver] and [rustls::server::AlwaysResolvesServerRawPublicKeys]
     pub fn to_rpk_certified_key(&self) -> CertifiedKey {
-        let client_private_key = any_eddsa_type(
+        let client_private_key = aws_lc_rs::sign::any_eddsa_type(
             &self
                 .0
                 .to_pkcs8_der()
@@ -190,11 +183,11 @@ impl Keypair {
         let cert_resolver =
             AlwaysResolvesServerRawPublicKeys::new(self.to_rpk_certified_key().into());
 
-        ServerConfig::builder_with_provider(ring_provider())
+        ServerConfig::builder_with_provider(aws_lc_rs::default_provider().into())
             .with_safe_default_protocol_versions()
-            .expect("version supported by ring")
+            .expect("aws-lc-rs supports the default TLS versions")
             .with_no_client_auth()
-            .with_cert_resolver(std::sync::Arc::new(cert_resolver))
+            .with_cert_resolver(Arc::new(cert_resolver))
     }
 }
 
