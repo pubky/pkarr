@@ -73,7 +73,7 @@ page_size = { version = "0.6", optional = true }
 
 # feat: tls
 rustls = { workspace = true, optional = true }
-webpki = { package = "rustls-webpki", version = "0.103", optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [target.wasm32-unknown-unknown.dependencies]
 js-sys = { version = "0.3", optional = true }
@@ -132,7 +132,8 @@ lmdb-cache = ["dep:heed", "dep:byteorder", "dep:page_size"]
 ##
 ## Only available if the `client` module is enabled.
 endpoints = ["__client", "dep:genawaiter"]
-## Enables [tls](https://github.com/pubky/pkarr/blob/main/design/tls.md) spec.
+## Enables [TLS for Pkarr domains](https://github.com/pubky/pkarr/blob/main/design/tls.md)
+## using Rustls with the `aws-lc-rs` provider.
 ##
 ## Only available if the `client` module is enabled.
 tls = ["endpoints", "ed25519-dalek/alloc", "ed25519-dalek/pkcs8", "dep:webpki", "dep:rustls"]

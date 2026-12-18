@@ -54,7 +54,7 @@ mod reqwest_builder {
         /// Create a [reqwest::ClientBuilder] from this Pkarr client,
         /// using it as a [dns_resolver][::reqwest::ClientBuilder::dns_resolver],
         /// and a [preconfigured_tls][::reqwest::ClientBuilder::use_preconfigured_tls] client
-        /// config that uses [rustls::crypto::ring::default_provider()] and follows the
+        /// config that uses [rustls::crypto::aws_lc_rs::default_provider()] and follows the
         /// [tls for pkarr domains](https://github.com/pubky/pkarr/blob/main/design/tls.md) spec.
         fn from(client: crate::Client) -> Self {
             ::reqwest::ClientBuilder::new()
